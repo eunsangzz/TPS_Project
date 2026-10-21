@@ -2,6 +2,7 @@ using UnityEngine;
 
 public class EnemyCombat : MonoBehaviour
 {
+    public event System.Action<Vector3, Vector3> ShotVisual;
     [Header("References")]
     public Transform self;
     public Transform player;
@@ -197,6 +198,7 @@ public class EnemyCombat : MonoBehaviour
 
             Ray ray = new Ray(origin, dir);
             bool hitSomething = TryGetShotHit(ray, out RaycastHit hit);
+            ShotVisual?.Invoke(origin, hitSomething ? hit.point : origin + dir * rangedRange);
 
             if (Application.isPlaying)
             {

@@ -30,6 +30,7 @@ public class PlayerHealth : MonoBehaviour, IDamageable
         if (animator == null) animator = GetComponentInChildren<Animator>();
         PlayerDamageFlashUI.EnsureExists(this);
         ApplyAnimatorState();
+        if (GetComponent<SoloCombatStats>() == null) gameObject.AddComponent<SoloCombatStats>();
     }
 
     public void TakeDamage(float amount)//, Vector3 hitPoint, Vector3 hitDirection)

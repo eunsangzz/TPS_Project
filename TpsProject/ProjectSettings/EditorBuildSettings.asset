@@ -11,5 +11,8 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/MainScene.unity
     guid: 106013a83a3678c4a9339ff1e9883738
+  - enabled: 1
+    path: Assets/Scenes/CoopScene.unity
+    guid: bf5bc628963984f4b9969e8a4dce96a0
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

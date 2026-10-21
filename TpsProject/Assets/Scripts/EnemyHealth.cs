@@ -26,9 +26,17 @@ public class EnemyHealth : MonoBehaviour, IDamageable
 
     private float lastHitTime;
     private bool isDead;
+    private readonly System.Collections.Generic.HashSet<ICombatStatsOwner> contributors = new();
+    private ICombatStatsOwner lastAttacker;
+
+    public void TakeDamage(float amount, Vector3 hitPoint, Vector3 hitDirection, ICombatStatsOwner attacker)
+    {
+        ApplyDamage(amount, hitPoint, hitDirection, attacker);
+    }
 
     public bool IsDead => isDead || currentHealth <= 0f;
     public bool HasTakenDamage { get; private set; }
+    public bool DespawnExternally { get; set; }
 
     public static float GetStartingHealth(EnemyType enemyType)
     {
@@ -43,6 +51,7 @@ public class EnemyHealth : MonoBehaviour, IDamageable
 
     private void Start()
     {
+        if (CoopLaunch.IsServer) return;
         EnemyHealthBar healthBar = GetComponent<EnemyHealthBar>();
         if (healthBar == null) healthBar = gameObject.AddComponent<EnemyHealthBar>();
         healthBar.Initialize(this);
@@ -68,10 +77,13 @@ public class EnemyHealth : MonoBehaviour, IDamageable
         ApplyDamage(dmg, transform.position, Vector3.zero);
     }
 
-    private void ApplyDamage(float dmg, Vector3 hitPoint, Vector3 hitDirection)
+    private void ApplyDamage(float dmg, Vector3 hitPoint, Vector3 hitDirection, ICombatStatsOwner attacker = null)
     {
         if (IsDead) return;
-        if (dmg <= 0f) return;
+        if (!float.IsFinite(dmg) || dmg <= 0f) return;
+
+        lastAttacker = attacker;
+        if (attacker != null) contributors.Add(attacker);
 
         lastHitTime = Time.time;
         HasTakenDamage = true;
@@ -85,6 +97,14 @@ public class EnemyHealth : MonoBehaviour, IDamageable
     {
         if (isDead) return;
         isDead = true;
+        // Final attribution is fixed before any death subscriber can advance the wave.
+        if (lastAttacker != null)
+        {
+            lastAttacker.CreditKill();
+            foreach (var contributor in contributors)
+                if (!ReferenceEquals(contributor, lastAttacker)) contributor.CreditAssist();
+        }
+        contributors.Clear();
 
         var agent = GetComponent<NavMeshAgent>();
         if (agent != null) agent.enabled = false;
@@ -105,7 +125,7 @@ public class EnemyHealth : MonoBehaviour, IDamageable
         foreach (var c in cols) c.enabled = false;
 
         Died?.Invoke(this);
-        Destroy(gameObject, destroyDelay);
+        if (!DespawnExternally) Destroy(gameObject, destroyDelay);
     }
 
     private bool HasAnimatorParameter(string parameter, AnimatorControllerParameterType type)

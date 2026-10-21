@@ -103,6 +103,8 @@ public static class SkillPlayRegression
         Set(stage, "firstStageEnemyCount", 1);
         Set(stage, "enemiesAddedPerStage", 0);
         Set(stage, "nextStageDelay", 0.05f);
+        // This fixture must allow death immediately after its accelerated second wave.
+        Set(stage, "stageStartInvulnerabilityDuration", 0f);
         Set(stage, "minDistanceFromPlayer", 15f);
         Set(stage, "enemyPrefabObjects", new[] { template });
         stageObject.SetActive(true);
@@ -170,6 +172,7 @@ public static class SkillPlayRegression
         alive[0].TakeDamage(999f, Vector3.zero, Vector3.forward);
         while (!stage.IsChoosingSkill) yield return null;
         health.TakeDamage(999f);
+        Expect(health.IsDead, "Death fixture was blocked by invulnerability.");
         yield return null;
         Expect(!ui.IsOpen && Time.timeScale == 0f && stage.CurrentStage == 2 && !ui.TryChoose(0), "Death during selection resumed the run.");
         nav.Remove();

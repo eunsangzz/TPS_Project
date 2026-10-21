@@ -1,0 +1,19 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ccef2ba14c55acc46888842ce425ae3d, type: 3}
+  m_Name: CoopAssets
+  m_EditorClassIdentifier: Assembly-CSharp::CoopAssets
+  playerPrefab: {fileID: 6844369702126600718, guid: a719e217f6892b14fa7231f67e03d1f3, type: 3}
+  meleePrefab: {fileID: 9000189633685164823, guid: f8c6d27a4b606f94a8e964bf7588b90f, type: 3}
+  rangedPrefab: {fileID: 7059387255315405369, guid: 6625c1e7c9e215542acc0a51e787230f, type: 3}
+  rifle: {fileID: 11400000, guid: 1995d4f7825ded941871a7102304ab00, type: 2}
+  reserveAmmo: 90

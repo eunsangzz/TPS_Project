@@ -68,6 +68,32 @@ public class StageManager : MonoBehaviour
     private SkillSelectionUI skillSelection;
 
     public int CurrentStage => currentStage;
+    public float CoopStageDelay => nextStageDelay;
+    public float CoopInvulnerability => stageStartInvulnerabilityDuration;
+
+    // Reuse the solo tuning and NavMesh sampler without starting the solo run/UI.
+    public void PrepareCoopStage(int stage, Transform anchor)
+    {
+        currentStage = stage;
+        player = anchor;
+        RebuildSpawnMesh();
+    }
+
+    public bool TryCoopSpawn(Transform[] players, out Vector3 position)
+    {
+        if (!TryFindSpawnPosition(out position)) return false;
+        foreach (Transform target in players)
+            if (target != null && HorizontalDistanceSquared(position, target.position) < minDistanceFromPlayer * minDistanceFromPlayer)
+                return false;
+        return true;
+    }
+
+    public EnemyAI ConfigureCoopEnemy(GameObject instance)
+    {
+        EnemyAI enemy = EnsureSpawnedEnemyComponents(instance, InferEnemyType(instance));
+        ConfigureEnemy(enemy);
+        return enemy;
+    }
     public bool IsChoosingSkill => skillSelection != null && skillSelection.IsOpen;
 
 #if UNITY_EDITOR

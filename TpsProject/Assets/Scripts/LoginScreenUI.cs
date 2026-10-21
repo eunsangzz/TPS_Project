@@ -12,6 +12,7 @@ public class LoginScreenUI : MonoBehaviour
     private InputField guestNameInput;
     private Text statusText;
     private Button loginButton;
+    private Button coopButton;
     private Button guestButton;
     private Button newGuestButton;
     private Button refreshButton;
@@ -40,6 +41,7 @@ public class LoginScreenUI : MonoBehaviour
 
     private static void EnsureLoginUI()
     {
+        if (CoopLaunch.IsServer) return;
         if (SceneManager.GetActiveScene().name != "Login") return;
         if (FindFirstObjectByType<LoginScreenUI>() != null) return;
 
@@ -150,6 +152,7 @@ public class LoginScreenUI : MonoBehaviour
 
         CreateText("Title", panelObject.transform, "TPS PROJECT", 32, FontStyle.Bold, TextAnchor.MiddleLeft, new Color(0.92f, 0.96f, 1f, 1f), 42f);
         CreateButton(panelObject.transform, "SettingsButton", "SETTINGS", ToggleSettings);
+        coopButton = CreateButton(panelObject.transform, "CoopButton", "CO-OP TEST (2 PLAYERS)", CoopSessionController.Open);
         BuildSettings(panelObject.transform);
         personalBest = CreateText("PersonalBest", panelObject.transform, "", 14, FontStyle.Normal, TextAnchor.MiddleLeft, new Color(1f, 0.8f, 0.35f), 36f);
         personalSkills = CreateText("PersonalSkills", panelObject.transform, "", 13, FontStyle.Normal, TextAnchor.UpperLeft, new Color(0.68f, 0.85f, 0.8f), 24f);
@@ -358,6 +361,8 @@ public class LoginScreenUI : MonoBehaviour
         Inset(placeholderText.rectTransform, 14f, 8f);
 
         input.textComponent = text;
+        // Initialize visibility before the first layout rebuild (Unity 6.6 UGUI).
+        placeholderText.enabled = string.IsNullOrEmpty(value);
         input.placeholder = placeholderText;
         return input;
     }
@@ -461,6 +466,8 @@ public class LoginScreenUI : MonoBehaviour
 
         if (loginButton != null)
             loginButton.interactable = !busy;
+        if (coopButton != null)
+            coopButton.interactable = !busy;
 
         if (guestButton != null)
             guestButton.interactable = !busy;

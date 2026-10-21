@@ -362,6 +362,14 @@ public class EnemyAI : MonoBehaviour
         ConfigureWeaponPresentation();
     }
 
+    public void SetCoopTarget(Transform target)
+    {
+        if (player == target) return;
+        combat?.CancelPendingAttack();
+        player = target;
+        SetupSharedReferences();
+    }
+
     private void HandlePlayerGunshot(ThirdPersonShooter shooter, Vector3 position)
     {
         if (!isActiveAndEnabled || Time.timeScale <= 0f || shooter == null || (health != null && health.IsDead)) return;
@@ -617,6 +625,8 @@ public class EnemyAI : MonoBehaviour
         if (partCollider != null) partCollider.enabled = false;
         Renderer renderer = part.GetComponent<Renderer>();
         if (renderer == null) return null;
+        Material weaponMaterial = Resources.Load<Material>("EnemyMeleeWeapon");
+        if (weaponMaterial != null) renderer.sharedMaterial = weaponMaterial;
 
         MaterialPropertyBlock properties = new MaterialPropertyBlock();
         renderer.GetPropertyBlock(properties);
@@ -949,6 +959,7 @@ public class EnemyAI : MonoBehaviour
     private void HandleDamaged(EnemyHealth damagedEnemy, Vector3 hitPoint, Vector3 hitDirection)
     {
         if (health != damagedEnemy) return;
+        if (!isActiveAndEnabled || agent == null || !agent.enabled || !agent.isOnNavMesh) return;
 
         if (player == null)
         {

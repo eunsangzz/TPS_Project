@@ -107,7 +107,7 @@ public class PlayerMelee : MonoBehaviour
             hitEnemies.Add(enemy);
             float healthBefore = enemy.currentHealth;
             float amount = damage * (skills != null ? skills.MeleeDamageMultiplier : 1f);
-            enemy.TakeDamage(amount, point, attackDirection);
+            enemy.TakeDamage(amount, point, attackDirection, GetComponent<SoloCombatStats>());
             if (enemy.currentHealth < healthBefore)
             {
                 damagedEnemy = true;

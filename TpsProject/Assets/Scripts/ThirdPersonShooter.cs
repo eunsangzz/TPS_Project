@@ -344,7 +344,8 @@ public class ThirdPersonShooter : MonoBehaviour
             float multiplier = targets.Count > 1 ? 0.5f : 1f;
             float healthBefore = enemy != null ? enemy.currentHealth : 0f;
             float amount = StatsFor(data).Damage * multiplier;
-            hit.collider.GetComponentInParent<IDamageable>()?.TakeDamage(amount, hit.point, ray.direction);
+            if (enemy != null) enemy.TakeDamage(amount, hit.point, ray.direction, GetComponent<SoloCombatStats>());
+            else hit.collider.GetComponentInParent<IDamageable>()?.TakeDamage(amount, hit.point, ray.direction);
             if (enemy != null && enemy.currentHealth < healthBefore)
             {
                 shotDamagedEnemy = true;

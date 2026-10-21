@@ -22,6 +22,8 @@ public class SkillSelectionUI : MonoBehaviour
     private readonly Card[] cards = new Card[3];
     private PlayerSkill[] offers;
     private PlayerSkills skills;
+    private CoopPlayerSkills coopSkills;
+    private bool coopMode;
     private PlayerHealth health;
     private ThirdPersonInput input;
     private ThirdPersonCamera cameraController;
@@ -32,6 +34,7 @@ public class SkillSelectionUI : MonoBehaviour
     private Vector2 lastSize;
     public bool IsOpen { get; private set; }
     public IReadOnlyList<PlayerSkill> Offers => offers;
+    public void SetRecordCovered(bool covered) { if (canvas != null) canvas.enabled = !covered; }
 
     public bool Show(PlayerSkills owner, int completedStage, Action onSelected)
     {
@@ -39,8 +42,11 @@ public class SkillSelectionUI : MonoBehaviour
         health = owner.GetComponent<PlayerHealth>();
         if (health != null && health.IsDead) return false;
         skills = owner;
+        coopSkills = null;
+        coopMode = false;
         input = owner.GetComponent<ThirdPersonInput>();
         if (canvas == null) Build();
+        canvas.sortingOrder = 90;
         GameUIInput.EnsureEventSystem(transform);
         offers = owner.RollOffers();
         completed = onSelected;
@@ -62,6 +68,37 @@ public class SkillSelectionUI : MonoBehaviour
         if (health != null) health.Died += HandleDeath;
         stageLabel.text = $"STAGE {completedStage:00} COMPLETE";
         activeLabel.text = owner.ActiveSummary();
+        RenderOffers(owner.Level);
+        surface.gameObject.SetActive(true);
+        Canvas.ForceUpdateCanvases();
+        Layout();
+        EventSystem.current?.SetSelectedGameObject(cards[0].Button.gameObject);
+        return true;
+    }
+
+    public bool ShowCoop(CoopPlayerSkills owner)
+    {
+        if (IsOpen || owner == null || !owner.IsOwner || owner.Selected.Value) return false;
+        coopSkills = owner;
+        coopMode = true;
+        skills = null;
+        if (canvas == null) Build();
+        canvas.sortingOrder = 500;
+        GameUIInput.EnsureEventSystem(transform);
+        offers = owner.Offer.Value.Choices;
+        openedAt = Time.unscaledTime;
+        IsOpen = true;
+        activeLabel.text = "CHOOSE ONE UPGRADE  /  HOLD TAB: YOUR BUILD";
+        RenderOffers(owner.Level);
+        surface.gameObject.SetActive(true);
+        Canvas.ForceUpdateCanvases();
+        Layout();
+        EventSystem.current?.SetSelectedGameObject(cards[0].Button.gameObject);
+        return true;
+    }
+
+    private void RenderOffers(Func<PlayerSkill, int> level)
+    {
         for (int i = 0; i < cards.Length; i++)
         {
             PlayerSkill skill = offers[i];
@@ -76,21 +113,24 @@ public class SkillSelectionUI : MonoBehaviour
             card.Title.text = PlayerSkills.Title(skill);
             card.Description.text = PlayerSkills.Description(skill);
             card.Level.text = PlayerSkills.IsWeaponUnlock(skill) ? "WEAPON UNLOCK" :
-                PlayerSkills.IsPermanentUpgrade(skill) ? $"LV {owner.Level(skill)} > {owner.Level(skill) + 1}   /   MAX {PlayerSkills.MaxLevel(skill)}" : "BONUS REWARD";
+                PlayerSkills.IsPermanentUpgrade(skill) ? $"LV {level(skill)} > {level(skill) + 1}   /   MAX {PlayerSkills.MaxLevel(skill)}" : "BONUS REWARD";
             card.Action.text = PlayerSkills.IsWeaponUnlock(skill) ? "UNLOCK  >" : "ACQUIRE  >";
             card.Action.color = accent;
             card.Button.interactable = true;
         }
-        surface.gameObject.SetActive(true);
-        Canvas.ForceUpdateCanvases();
-        Layout();
-        EventSystem.current?.SetSelectedGameObject(cards[0].Button.gameObject);
-        return true;
     }
 
     public bool TryChoose(int index)
     {
-        if (!IsOpen || Time.unscaledTime - openedAt < 0.2f || index < 0 || index >= offers.Length || skills == null) return false;
+        if (!IsOpen || CombatRecordUI.Held || (CombatRecordUI.Instance != null && CombatRecordUI.Instance.IsOpen) ||
+            Time.unscaledTime - openedAt < 0.2f || index < 0 || index >= offers.Length) return false;
+        if (coopMode)
+        {
+            if (coopSkills == null || coopSkills.Selected.Value) return false;
+            coopSkills.RequestChoice(index);
+            return true;
+        }
+        if (skills == null) return false;
         if (!skills.Acquire(offers[index])) return false;
         foreach (Card card in cards) card.Button.interactable = false;
         Action continuation = completed;
@@ -112,7 +152,7 @@ public class SkillSelectionUI : MonoBehaviour
         GameObject selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
         if (selected != null && selected.transform.IsChildOf(transform)) EventSystem.current.SetSelectedGameObject(null);
         input?.SuppressCombatInput();
-        if (restore && (health == null || !health.IsDead))
+        if (!coopMode && restore && (health == null || !health.IsDead))
         {
             Time.timeScale = previousTimeScale;
             Cursor.lockState = previousCursor;
@@ -125,7 +165,15 @@ public class SkillSelectionUI : MonoBehaviour
     private void LateUpdate()
     {
         if (!IsOpen) return;
-        if (skills == null || !skills.isActiveAndEnabled) { Cancel(); return; }
+        SetRecordCovered(CombatRecordUI.Instance != null && CombatRecordUI.Instance.IsOpen);
+        if (coopMode)
+        {
+            var match = CoopMatchController.Instance;
+            if (coopSkills == null || !coopSkills.IsSpawned || match == null) { Cancel(); return; }
+            int seconds = Mathf.CeilToInt((float)System.Math.Max(0, match.SelectionDeadline.Value - coopSkills.NetworkManager.ServerTime.Time));
+            stageLabel.text = $"WAVE {match.Wave.Value:00} COMPLETE  /  {seconds}s  /  AUTO: FIRST CARD";
+        }
+        else if (skills == null || !skills.isActiveAndEnabled) { Cancel(); return; }
         Vector2 size = ((RectTransform)canvas.transform).rect.size;
         if (size != lastSize) Layout();
     }

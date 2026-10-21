@@ -3,6 +3,7 @@ using UnityEngine.InputSystem;
 
 public class ThirdPersonCamera : MonoBehaviour
 {
+    public bool IsCursorMenuOpen { get; private set; }
     //카占쌨띰옙 占쏙옙占쏙옙
     [Header("Look")]
     [SerializeField] private float mouseSensitivity = 0.05f;
@@ -432,6 +433,7 @@ public class ThirdPersonCamera : MonoBehaviour
 
     private void LockCursor(bool locked)
     {
+        IsCursorMenuOpen = !locked;
         Cursor.lockState = locked ? CursorLockMode.Locked : CursorLockMode.None;
         Cursor.visible = !locked;
     }

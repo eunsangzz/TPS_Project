@@ -108,7 +108,12 @@ public class CombatFeedbackUI : MonoBehaviour
 
     private void ClearPopups()
     {
-        foreach (Popup popup in active) { popup.Text.gameObject.SetActive(false); pooled.Push(popup); }
+        foreach (Popup popup in active)
+        {
+            if (popup.Text == null) continue; // Canvas can be destroyed first during scene teardown.
+            popup.Text.gameObject.SetActive(false);
+            pooled.Push(popup);
+        }
         active.Clear();
     }
 
