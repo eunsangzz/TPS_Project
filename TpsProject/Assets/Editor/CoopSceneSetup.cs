@@ -107,7 +107,74 @@ public static class CoopSceneSetup
         return prefab;
     }
 
-    public static void BuildWindows()
+    [MenuItem("Tools/Coop/Build Windows")]
+    public static void BuildWindows() => BuildPlayer(BuildTarget.StandaloneWindows64, "Builds/CoopWindows/TPSCoop.exe");
+
+    [MenuItem("Tools/Coop/Build Mac")]
+    public static void BuildMac() => BuildPlayer(BuildTarget.StandaloneOSX, "Builds/CoopMac/TPSCoop.app");
+
+    private static void BuildPlayer(BuildTarget target, string output)
+    {
+        if (EditorApplication.isPlayingOrWillChangePlaymode) throw new InvalidOperationException("Exit Play Mode first.");
+        if (!BuildPipeline.IsBuildTargetSupported(BuildTargetGroup.Standalone, target))
+            throw new InvalidOperationException("Install " + target + " build support for this Unity version in Unity Hub.");
+        // Switching platforms during a batch executeMethod can reload scripts midway through the build.
+        if (Application.isBatchMode && EditorUserBuildSettings.activeBuildTarget != target)
+            throw new InvalidOperationException("Start Unity with -buildTarget " + (target == BuildTarget.StandaloneOSX ? "OSXUniversal" : "Win64") + ".");
+        string[] scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
+        foreach (string required in new[] { "Assets/Scenes/Login.unity", "Assets/Scenes/MainScene.unity", "Assets/Scenes/CoopScene.unity" })
+            if (!scenes.Contains(required)) throw new InvalidOperationException("Required build scene is disabled or missing: " + required);
+        if (scenes[0] != "Assets/Scenes/Login.unity")
+            throw new InvalidOperationException("Login must be the first enabled build scene.");
+        foreach (string scene in scenes)
+            if (AssetDatabase.LoadAssetAtPath<SceneAsset>(scene) == null)
+                throw new InvalidOperationException("Build scene does not exist: " + scene);
+        var assets = AssetDatabase.LoadAssetAtPath<CoopAssets>("Assets/Resources/CoopAssets.asset");
+        if (assets == null || assets.playerPrefab == null || assets.meleePrefab == null || assets.rangedPrefab == null || assets.rifle == null)
+            throw new InvalidOperationException("CoopAssets or its player, enemy or rifle references are missing. Restore the existing cooperative assets before building.");
+
+        PrepareWeaponMaterial();
+        var standalone = UnityEditor.Build.NamedBuildTarget.Standalone;
+        var backend = PlayerSettings.GetScriptingBackend(standalone);
+        // The macOS editor API lives in the optional Mac Build Support assembly.
+        // Resolve it only for Mac builds so Windows-only installations still compile.
+        var macArchitecture = target == BuildTarget.StandaloneOSX
+            ? Type.GetType("UnityEditor.OSXStandalone.UserBuildSettings, UnityEditor.OSXStandalone.Extensions")?.GetProperty("architecture")
+            : null;
+        if (target == BuildTarget.StandaloneOSX && (macArchitecture == null || !macArchitecture.CanRead || !macArchitecture.CanWrite))
+            throw new InvalidOperationException("Mac architecture settings are unavailable. Install Mac Build Support for Unity " + Application.unityVersion + ".");
+        object architecture = macArchitecture?.GetValue(null);
+        try
+        {
+            if (target == BuildTarget.StandaloneOSX)
+            {
+                PlayerSettings.SetScriptingBackend(standalone, ScriptingImplementation.Mono2x);
+                macArchitecture.SetValue(null, UnityEditor.Build.OSArchitecture.ARM64);
+            }
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(output));
+            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            {
+                scenes = scenes,
+                locationPathName = output,
+                target = target,
+                subtarget = (int)StandaloneBuildSubtarget.Player,
+                options = BuildOptions.Development
+            });
+            if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
+                throw new Exception(target + " build failed: " + report.summary.result + " (errors: " + report.summary.totalErrors + "). See the Editor log.");
+            Debug.Log("[CoopBuild] " + target + " development build succeeded: " + output);
+        }
+        finally
+        {
+            if (target == BuildTarget.StandaloneOSX)
+            {
+                PlayerSettings.SetScriptingBackend(standalone, backend);
+                macArchitecture.SetValue(null, architecture);
+            }
+        }
+    }
+
+    private static void PrepareWeaponMaterial()
     {
         // Runtime-created primitive weapons need an explicit URP material in builds.
         const string materialPath = "Assets/Resources/EnemyMeleeWeapon.mat";
@@ -122,12 +189,6 @@ public static class CoopSceneSetup
             AssetDatabase.CreateAsset(material, materialPath);
             AssetDatabase.SaveAssets();
         }
-        System.IO.Directory.CreateDirectory("Builds/CoopWindows");
-        var report = BuildPipeline.BuildPlayer(EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray(),
-            "Builds/CoopWindows/TPSCoop.exe", BuildTarget.StandaloneWindows64, BuildOptions.Development);
-        if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
-            throw new Exception("Windows build failed: " + report.summary.result);
-        Debug.Log("[CoopBuild] Windows development build succeeded.");
     }
 
     public static void UpgradePlayerPrefab()

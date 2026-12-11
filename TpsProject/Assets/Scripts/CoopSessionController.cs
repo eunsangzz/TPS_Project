@@ -35,6 +35,8 @@ public class CoopSessionController : MonoBehaviour
     private ISession session;
     private bool leaving;
     private bool localTest;
+    private const string RelayTicketPrefix = "TPS_AUTH1:";
+    private readonly Dictionary<ulong, string> relayAccounts = new();
     private int operation;
     private double loadDeadline;
     private CoopUI ui;
@@ -79,7 +81,7 @@ public class CoopSessionController : MonoBehaviour
             NetworkTransport = transport,
             EnableSceneManagement = true,
             ConnectionApproval = true,
-            ProtocolVersion = CoopRules.Protocol,
+            ProtocolVersion = Direct || localTest ? CoopRules.Protocol : (ushort)(CoopRules.Protocol + 1),
             TickRate = 30,
             LoadSceneTimeOut = 90,
             ConnectionData = Encoding.UTF8.GetBytes(Direct ? "TPS_DIRECT_6" : "TPS_COOP_6")
@@ -109,6 +111,24 @@ public class CoopSessionController : MonoBehaviour
 
     private void Approve(NetworkManager.ConnectionApprovalRequest request, NetworkManager.ConnectionApprovalResponse response)
     {
+        if (!Direct && !localTest)
+        {
+            response.CreatePlayerObject = false;
+            if (request.ClientNetworkId == NetworkManager.ServerClientId)
+            {
+                var auth = GameSession.Instance?.AuthClient;
+                response.Approved = auth != null && auth.IsSignedIn;
+                if (response.Approved) relayAccounts[request.ClientNetworkId] = auth.CurrentUser.id;
+                return;
+            }
+            string payload = Encoding.ASCII.GetString(request.Payload);
+            response.Reason = "Invalid room admission.";
+            if (Started || leaving || session == null || payload.Length != RelayTicketPrefix.Length + 64 ||
+                !payload.StartsWith(RelayTicketPrefix, StringComparison.Ordinal)) return;
+            response.Pending = true;
+            _ = VerifyRelayMember(request.ClientNetworkId, payload.Substring(RelayTicketPrefix.Length), response);
+            return;
+        }
         bool version = Encoding.UTF8.GetString(request.Payload) == (Dedicated ? "TPS_DIRECT_6" : "TPS_COOP_6");
         response.Approved = !Started && !leaving && version &&
             (Dedicated ? approved.Count : Network.ConnectedClients.Count) < CoopRules.MaxPlayers;
@@ -118,12 +138,31 @@ public class CoopSessionController : MonoBehaviour
         response.Reason = Started ? "The game has already started." : !version ? "Game versions differ." : "The room is full.";
     }
 
+    private async Task VerifyRelayMember(ulong client, string proof, NetworkManager.ConnectionApprovalResponse response)
+    {
+        NetworkManager network = Network;
+        try
+        {
+            string account = await GameSession.Instance.AuthClient.RedeemRoomTicket(Code, proof);
+            if (network == null || network != Network || !network.PendingClients.ContainsKey(client) ||
+                Started || leaving || string.IsNullOrEmpty(account)) return;
+            if (relayAccounts.ContainsValue(account)) { response.Reason = "This account is already in the room."; return; }
+            if (relayAccounts.Count >= CoopRules.MaxPlayers) { response.Reason = "The room is full."; return; }
+            relayAccounts.Add(client, account);
+            response.Approved = true;
+        }
+        catch (Exception) { response.Reason = "Room admission failed. Sign in and try again."; }
+        finally { response.Pending = false; }
+    }
+
     public async void CreateRoom() => await Connect(null);
     public async void JoinRoom(string code) => await Connect(code.Trim().ToUpperInvariant());
 
     private async Task Connect(string code)
     {
         if (Busy || Listening || leaving) return;
+        var auth = GameSession.Instance?.AuthClient;
+        if (auth == null || !auth.IsSignedIn) { Status = "Sign in with Steam first."; return; }
         if (code != null && string.IsNullOrWhiteSpace(code)) { Status = "Enter an invitation code."; return; }
         Busy = true;
         Direct = false;
@@ -132,16 +171,25 @@ public class CoopSessionController : MonoBehaviour
         Status = "Connecting...";
         try
         {
+            string loginToken = auth.Token;
+            var tokens = await auth.GetMultiplayerTokens();
+            if (ticket != operation) return;
             if (UnityServices.State != ServicesInitializationState.Initialized)
             {
                 var options = new InitializationOptions();
                 options.SetProfile(Profile());
                 await UnityServices.InitializeAsync(options);
             }
-            if (!AuthenticationService.Instance.IsSignedIn)
-                await AuthenticationService.Instance.SignInAnonymouslyAsync();
             if (ticket != operation) return;
+            if (auth.Token != loginToken) throw new InvalidOperationException("Login changed.");
+            if (AuthenticationService.Instance.IsSignedIn) AuthenticationService.Instance.SignOut(true);
+            AuthenticationService.Instance.ProcessAuthenticationTokens(tokens.accessToken, tokens.sessionToken);
+            string roomTicket = code == null ? null : await auth.GetRoomTicket(code);
+            if (ticket != operation) return;
+            if (auth.Token != loginToken) throw new InvalidOperationException("Login changed.");
             CreateNetwork();
+            if (code != null)
+                Network.NetworkConfig.ConnectionData = Encoding.ASCII.GetBytes(RelayTicketPrefix + roomTicket);
             ISession created = code == null
                 ? await MultiplayerService.Instance.CreateSessionAsync(new SessionOptions { MaxPlayers = 2, IsPrivate = true }.WithRelayNetwork())
                 : await MultiplayerService.Instance.JoinSessionByCodeAsync(code);
@@ -250,6 +298,7 @@ public class CoopSessionController : MonoBehaviour
     private void OnDisconnected(ulong client)
     {
         if (leaving || Network == null) return;
+        if (Network.IsHost && !Direct && !localTest && !relayAccounts.Remove(client)) return;
         if (Dedicated)
         {
             bool member = approved.Remove(client);
@@ -313,6 +362,7 @@ public class CoopSessionController : MonoBehaviour
 
     private async Task Cleanup()
     {
+        relayAccounts.Clear();
         ISession old = session;
         session = null;
         if (old != null)
@@ -354,6 +404,7 @@ public class CoopSessionController : MonoBehaviour
 
     public void StartDedicated(ushort port)
     {
+        if (!Debug.isDebugBuild) return;
         if (Listening || leaving || serverFailed) return;
         Dedicated = Direct = true;
         Visible = false;
@@ -383,6 +434,7 @@ public class CoopSessionController : MonoBehaviour
 
     public void JoinDirect(string address, string portText)
     {
+        if (!Debug.isDebugBuild) return;
         if (Busy || Listening || leaving || Dedicated) return;
         address = address?.Trim();
         if (!CoopLaunch.ValidAddress(address)) { Status = "Enter a valid IPv4 address (for example 192.168.0.10)."; return; }

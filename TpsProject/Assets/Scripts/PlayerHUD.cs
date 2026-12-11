@@ -297,7 +297,7 @@ public class PlayerHUD : MonoBehaviour
         PlayerSkills skills = playerHealth != null ? playerHealth.GetComponent<PlayerSkills>() : null;
         if (!runEnded && skills != null && skills.SelectionCount != queuedSkillRevision) QueueCurrentScore();
         ScoreClient client = GameSession.Instance != null ? GameSession.Instance.ScoreClient : null;
-        string label = client != null
+        string label = client != null && GameSession.Instance.AuthClient.IsSignedIn
             ? $"SCORE {score}  |  BEST {client.BestScore}\n{client.SaveStatus}"
             : $"SCORE {score}  |  OFFLINE";
         if (scoreText != null && label != lastScoreLabel)

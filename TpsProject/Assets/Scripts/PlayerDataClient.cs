@@ -11,6 +11,7 @@ public class PlayerDataClient : MonoBehaviour
     public PlayerData CurrentData { get; private set; }
     public string LastError { get; private set; }
     public bool IsBusy { get; private set; }
+    private Coroutine pendingLoad;
 
     public event Action<PlayerData> DataLoaded;
     public event Action<PlayerData> DataSaved;
@@ -34,7 +35,15 @@ public class PlayerDataClient : MonoBehaviour
     {
         if (IsBusy) return;
 
-        StartCoroutine(LoadPlayerDataRoutine());
+        pendingLoad = StartCoroutine(LoadPlayerDataRoutine());
+    }
+
+    public void CancelLoad()
+    {
+        if (pendingLoad == null) return;
+        StopCoroutine(pendingLoad);
+        pendingLoad = null;
+        IsBusy = false;
     }
 
     public void SavePlayerData(PlayerData data)
@@ -80,15 +89,24 @@ public class PlayerDataClient : MonoBehaviour
         }
 
         yield return request.SendWebRequest();
+        if (method == "GET") pendingLoad = null;
 
         if (request.result != UnityWebRequest.Result.Success)
         {
-            Fail($"Player data request failed: {request.responseCode} {request.error} {request.downloadHandler.text}");
+            Fail($"Player data request failed (HTTP {request.responseCode}).");
             IsBusy = false;
             yield break;
         }
 
-        PlayerDataResponse response = JsonUtility.FromJson<PlayerDataResponse>(request.downloadHandler.text);
+        PlayerDataResponse response = null;
+        try { response = JsonUtility.FromJson<PlayerDataResponse>(request.downloadHandler.text); }
+        catch (ArgumentException) { }
+        if (response?.playerData == null || response.playerData.userId != authClient.CurrentUser?.id)
+        {
+            IsBusy = false;
+            Fail("Invalid player data response.");
+            yield break;
+        }
         CurrentData = response.playerData;
 
         Debug.Log($"[PlayerDataClient] Data received: Lv.{CurrentData.level}, coins={CurrentData.coins}, weapon={CurrentData.selectedWeapon}", this);

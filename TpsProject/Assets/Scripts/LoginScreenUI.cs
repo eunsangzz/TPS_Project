@@ -1,21 +1,24 @@
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
+using TMPro;
 
 public class LoginScreenUI : MonoBehaviour
 {
     [SerializeField] private string mainSceneName = "MainScene";
 
     private GameSession session;
-    private InputField usernameInput;
-    private InputField passwordInput;
-    private InputField guestNameInput;
     private Text statusText;
-    private Button loginButton;
+    private Button cancelButton;
     private Button coopButton;
-    private Button guestButton;
-    private Button newGuestButton;
+    private Button soloButton;
     private Button refreshButton;
+    private Button retrySteamButton;
+    private RawImage profileAvatar;
+    private Text profileBadge;
+    private Text profileSource;
+    private Text profileHint;
+    private TextMeshProUGUI profileName;
     private Text leaderboardStatus;
     private Text personalBest;
     private Text personalSkills;
@@ -26,8 +29,11 @@ public class LoginScreenUI : MonoBehaviour
     private RectTransform contentRect;
     private Canvas loginCanvas;
     private bool enteringGame;
+    private bool openMultiplayer;
     private bool refreshAfterLoad;
     private GameObject settingsPanel;
+    private bool OnlineReady => session.AuthClient.IsSignedIn && session.PlayerData != null &&
+        session.PlayerData.userId == session.AuthClient.CurrentUser.id;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void CreateInLoginScene()
@@ -43,7 +49,7 @@ public class LoginScreenUI : MonoBehaviour
     {
         if (CoopLaunch.IsServer) return;
         if (SceneManager.GetActiveScene().name != "Login") return;
-        if (FindFirstObjectByType<LoginScreenUI>() != null) return;
+        if (FindAnyObjectByType<LoginScreenUI>() != null) return;
 
         GameObject loginObject = new GameObject("LoginScreenUI");
         loginObject.AddComponent<LoginScreenUI>();
@@ -56,20 +62,31 @@ public class LoginScreenUI : MonoBehaviour
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         BuildUI();
+        SetBusy(false, "");
+        RefreshProfile();
     }
 
-    private void Start() => RefreshLeaderboard();
+    private void Start()
+    {
+        if (OnlineReady) RefreshLeaderboard();
+#if (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX) && !UNITY_SERVER
+        else if (GameAuthClient.Configured && SteamClient.Instance != null && SteamClient.Instance.LoggedOn)
+            BeginSteamLogin(false);
+#endif
+    }
 
     private void Update()
     {
         float width = Mathf.Min(540f, ((RectTransform)loginCanvas.transform).rect.width - 48f);
         contentRect.sizeDelta = new Vector2(Mathf.Max(240f, width), contentRect.sizeDelta.y);
-        if (session.AuthClient.IsSignedIn)
+        RefreshProfile();
+        if (OnlineReady)
             personalBest.text = $"{session.AuthClient.CurrentUser.displayName}   BEST {session.ScoreClient.BestScore:N0}   {session.ScoreClient.SaveStatus}";
         else
             personalBest.text = "";
-        personalSkills.gameObject.SetActive(session.AuthClient.IsSignedIn);
-        if (session.AuthClient.IsSignedIn)
+        personalBest.gameObject.SetActive(OnlineReady);
+        personalSkills.gameObject.SetActive(OnlineReady);
+        if (OnlineReady)
         {
             personalSkills.text = "BEST BUILD: " + ScoreSkillRecord.Format(session.ScoreClient.BestSkills);
             FitSkillText(personalSkills);
@@ -94,6 +111,7 @@ public class LoginScreenUI : MonoBehaviour
         GameSettings.Save();
         if (session == null) return;
 
+        if (enteringGame) CancelSignIn();
         session.AuthClient.SignedIn -= HandleSignedIn;
         session.AuthClient.SignInFailed -= HandleFailed;
         session.PlayerDataClient.DataLoaded -= HandlePlayerDataLoaded;
@@ -143,7 +161,7 @@ public class LoginScreenUI : MonoBehaviour
         layout.padding = new RectOffset(28, 28, 24, 26);
         layout.spacing = 8f;
         layout.childControlWidth = true;
-        layout.childControlHeight = false;
+        layout.childControlHeight = true;
         layout.childForceExpandWidth = true;
         layout.childForceExpandHeight = false;
 
@@ -151,28 +169,24 @@ public class LoginScreenUI : MonoBehaviour
         fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
         CreateText("Title", panelObject.transform, "TPS PROJECT", 32, FontStyle.Bold, TextAnchor.MiddleLeft, new Color(0.92f, 0.96f, 1f, 1f), 42f);
-        CreateButton(panelObject.transform, "SettingsButton", "SETTINGS", ToggleSettings);
-        coopButton = CreateButton(panelObject.transform, "CoopButton", "CO-OP TEST (2 PLAYERS)", CoopSessionController.Open);
+        BuildProfile(panelObject.transform);
+        soloButton = CreateButton(panelObject.transform, "SoloButton", "SOLO", () => SceneManager.LoadScene(mainSceneName));
+        coopButton = CreateButton(panelObject.transform, "CoopButton", "MULTIPLAYER (2 PLAYERS)", () =>
+        {
+            if (OnlineReady || CoopLaunch.ShowDirectMode) CoopSessionController.Open();
+            else BeginSteamLogin(true);
+        });
+        statusText = CreateText("SteamStatus", panelObject.transform, "", 15, FontStyle.Normal,
+            TextAnchor.MiddleLeft, new Color(1f, 0.8f, 0.35f), 46f);
+        cancelButton = CreateButton(panelObject.transform, "CancelSignIn", "CANCEL", CancelSignIn);
+        CreateButton(panelObject.transform, "SettingsButton", "SETTINGS", ToggleSettings).image.color = new Color(0.16f, 0.21f, 0.26f);
         BuildSettings(panelObject.transform);
         personalBest = CreateText("PersonalBest", panelObject.transform, "", 14, FontStyle.Normal, TextAnchor.MiddleLeft, new Color(1f, 0.8f, 0.35f), 36f);
         personalSkills = CreateText("PersonalSkills", panelObject.transform, "", 13, FontStyle.Normal, TextAnchor.UpperLeft, new Color(0.68f, 0.85f, 0.8f), 24f);
 
-        usernameInput = CreateInput(panelObject.transform, "UsernameInput", "Username", false, "player");
-        passwordInput = CreateInput(panelObject.transform, "PasswordInput", "Password", true, "1234");
-        loginButton = CreateButton(panelObject.transform, "LoginButton", "LOGIN", HandleLoginClicked);
-
-        CreateSeparator(panelObject.transform);
-
-        guestNameInput = CreateInput(panelObject.transform, "GuestNameInput", "Guest name", false, "Guest");
-        guestNameInput.characterLimit = 32;
-        guestButton = CreateButton(panelObject.transform, "GuestButton", session.AuthClient.HasSavedGuest ? "CONTINUE AS GUEST" : "START AS GUEST", HandleGuestClicked);
-        newGuestButton = CreateButton(panelObject.transform, "NewGuestButton", "NEW GUEST", HandleNewGuestClicked);
-        newGuestButton.gameObject.SetActive(session.AuthClient.HasSavedGuest);
-
-        statusText = CreateText("Status", panelObject.transform, "Ready", 14, FontStyle.Normal, TextAnchor.MiddleLeft, new Color(0.68f, 0.76f, 0.82f, 1f), 34f);
         CreateSeparator(panelObject.transform);
         CreateText("RankingTitle", panelObject.transform, "TOP 10", 24, FontStyle.Bold, TextAnchor.MiddleLeft, new Color(1f, 0.8f, 0.35f), 34f);
-        leaderboardStatus = CreateText("RankingStatus", panelObject.transform, "Loading...", 14, FontStyle.Normal, TextAnchor.MiddleLeft, Color.white, 24f);
+        leaderboardStatus = CreateText("RankingStatus", panelObject.transform, "Online leaderboard", 14, FontStyle.Normal, TextAnchor.MiddleLeft, Color.white, 24f);
         for (int i = 0; i < 10; i++)
         {
             GameObject row = new GameObject("RankRow" + i, typeof(RectTransform));
@@ -182,8 +196,92 @@ public class LoginScreenUI : MonoBehaviour
             names[i] = CreateRowCell(row.transform, "Name", 0.12f, 0.75f, TextAnchor.MiddleLeft);
             scores[i] = CreateRowCell(row.transform, "Score", 0.75f, 1f, TextAnchor.MiddleRight);
             skillRecords[i] = CreateText("RankSkills" + i, panelObject.transform, "", 13, FontStyle.Normal, TextAnchor.UpperLeft, new Color(0.68f, 0.78f, 0.8f), 24f);
+            row.SetActive(false);
+            skillRecords[i].gameObject.SetActive(false);
         }
         refreshButton = CreateButton(panelObject.transform, "RefreshRanking", "REFRESH RANKING", RefreshLeaderboard);
+    }
+
+    private void BuildProfile(Transform parent)
+    {
+        var card = CreateImage("Profile", parent, new Color(0.09f, 0.14f, 0.18f));
+        SetLayoutHeight(card.gameObject, 96f);
+        var icon = CreateImage("ProfileIcon", card.transform, new Color(0.11f, 0.33f, 0.37f));
+        icon.rectTransform.anchorMin = icon.rectTransform.anchorMax = new Vector2(0f, 0.5f);
+        icon.rectTransform.anchoredPosition = new Vector2(48f, 0f);
+        icon.rectTransform.sizeDelta = new Vector2(64f, 64f);
+        profileBadge = CreateText("Initial", icon.transform, "G", 28, FontStyle.Bold, TextAnchor.MiddleCenter, Color.white, 64f);
+        Stretch(profileBadge.rectTransform);
+        profileAvatar = new GameObject("ProfileAvatar", typeof(RectTransform), typeof(RawImage)).GetComponent<RawImage>();
+        profileAvatar.transform.SetParent(icon.transform, false);
+        Stretch(profileAvatar.rectTransform);
+        profileAvatar.raycastTarget = false;
+        profileSource = CreateText("ProfileSource", card.transform, "", 13, FontStyle.Bold, TextAnchor.MiddleLeft,
+            new Color(0.4f, 0.88f, 0.8f), 22f);
+        profileName = CombatHUDStyle.Text("ProfileName", card.transform, Vector2.zero, Vector2.zero, 24f);
+        profileName.alignment = TextAlignmentOptions.MidlineLeft;
+        profileName.richText = false;
+        profileName.parseCtrlCharacters = false;
+        profileName.overflowMode = TextOverflowModes.Ellipsis;
+        profileHint = CreateText("ProfileHint", card.transform, "", 14, FontStyle.Normal, TextAnchor.MiddleLeft,
+            new Color(0.73f, 0.8f, 0.86f), 22f);
+        PlaceLine(profileSource.rectTransform, 27f, 20f);
+        PlaceLine(profileName.rectTransform, 1f, 42f);
+        PlaceLine(profileHint.rectTransform, -26f, 24f);
+
+        void PlaceLine(RectTransform line, float y, float height)
+        {
+            line.anchorMin = new Vector2(0f, 0.5f);
+            line.anchorMax = new Vector2(1f, 0.5f);
+            line.offsetMin = new Vector2(96f, y - height / 2);
+            line.offsetMax = new Vector2(-12f, y + height / 2);
+        }
+
+        retrySteamButton = CreateButton(parent, "RetrySteam", "RETRY STEAM", RetrySteam);
+        retrySteamButton.image.color = new Color(0.16f, 0.25f, 0.3f);
+    }
+
+    private void RefreshProfile()
+    {
+        bool online = OnlineReady;
+        bool steam = false, canRetry = false;
+        string nickname = online ? session.AuthClient.CurrentUser.displayName : "Guest";
+        Texture avatar = null;
+#if (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX) && !UNITY_SERVER
+        var client = SteamClient.Instance;
+        if (client != null)
+        {
+            steam = client.LoggedOn;
+            canRetry = !steam && !client.DisabledByUser;
+            if (steam)
+            {
+                nickname = client.DisplayName;
+                avatar = client.Avatar;
+            }
+        }
+#endif
+        profileName.text = nickname;
+        profileAvatar.texture = avatar;
+        profileAvatar.gameObject.SetActive(avatar != null);
+        profileBadge.text = online ? "P" : steam ? "S" : "G";
+        profileSource.text = online ? "STEAM  /  ONLINE" : steam ? "STEAM  /  LOCAL PROFILE" : "OFFLINE GUEST";
+        profileHint.text = online ? "Online saves enabled" : steam ? "Solo only. Scores are not saved." :
+            canRetry ? "Sign in to Steam and retry, or play offline." : "Steam unavailable. Solo scores are not saved.";
+        retrySteamButton.gameObject.SetActive(canRetry && !enteringGame);
+    }
+
+    private void RetrySteam()
+    {
+#if (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX) && !UNITY_SERVER
+        SteamClient.Instance?.Retry();
+        RefreshProfile();
+        if (SteamClient.Instance != null && SteamClient.Instance.LoggedOn)
+        {
+            SetBusy(false, "");
+            if (GameAuthClient.Configured) BeginSteamLogin(false);
+        }
+        else SetBusy(false, "Steam is unavailable. Start Steam and sign in, then retry.");
+#endif
     }
 
     private void ToggleSettings()
@@ -285,6 +383,11 @@ public class LoginScreenUI : MonoBehaviour
 
     private void RefreshLeaderboard()
     {
+        if (!GameAuthClient.Configured)
+        {
+            leaderboardStatus.text = "Steam online services are not configured yet.";
+            return;
+        }
         if (session.ScoreClient.IsLoadingLeaderboard)
         {
             refreshAfterLoad = true;
@@ -419,60 +522,53 @@ public class LoginScreenUI : MonoBehaviour
         SetLayoutHeight(separator.gameObject, 1f);
     }
 
-    private void HandleLoginClicked()
+    private void BeginSteamLogin(bool multiplayer)
     {
-        enteringGame = true;
-        SetBusy(true, "Logging in...");
-        session.AuthClient.LoginWithCredentials(usernameInput.text, passwordInput.text);
-    }
-
-    private void HandleGuestClicked()
-    {
-        enteringGame = true;
-        SetBusy(true, "Creating guest session...");
-        session.AuthClient.LoginAsGuest(guestNameInput.text);
-    }
-
-    private void HandleNewGuestClicked()
-    {
-        enteringGame = true;
-        SetBusy(true, "Creating new guest...");
-        session.AuthClient.LoginAsNewGuest(guestNameInput.text);
+        if (enteringGame) return;
+        openMultiplayer = multiplayer;
+        SetBusy(true, "Verifying Steam account...");
+        session.AuthClient.LoginWithSteam();
     }
 
     private void HandleSignedIn(GameAuthClient.AuthUser user)
     {
-        SetBusy(true, $"Welcome, {user.displayName}. Loading player data...");
+        if (!enteringGame) return;
+        SetBusy(true, "Loading Steam player data...");
         session.PlayerDataClient.LoadPlayerData();
     }
 
     private void HandlePlayerDataLoaded(PlayerDataClient.PlayerData data)
     {
         if (!enteringGame) return;
-        SetBusy(false, $"Loaded Lv.{data.level} data. Entering game...");
-        SceneManager.LoadScene(mainSceneName);
+        if (!OnlineReady) { HandleFailed("Account mismatch"); return; }
+        SetBusy(false, "");
+        RefreshLeaderboard();
+        if (openMultiplayer) CoopSessionController.Open();
+    }
+
+    private void CancelSignIn()
+    {
+        session.AuthClient.CancelLogin();
+        session.PlayerDataClient.CancelLoad();
+        session.AuthClient.ClearSession();
+        SetBusy(false, "");
     }
 
     private void HandleFailed(string error)
     {
-        enteringGame = false;
-        SetBusy(false, "Sign-in failed. Check connection or account.");
+        session.PlayerDataClient.CancelLoad();
+        session.AuthClient.ClearSession();
+        SetBusy(false, error.StartsWith("Steam") || error.StartsWith("Sign in to Steam")
+            ? error : "Steam player data unavailable. Please retry.");
     }
 
-    private void SetBusy(bool busy, string status)
+    private void SetBusy(bool busy, string message)
     {
-        if (statusText != null)
-            statusText.text = status;
-
-        if (loginButton != null)
-            loginButton.interactable = !busy;
-        if (coopButton != null)
-            coopButton.interactable = !busy;
-
-        if (guestButton != null)
-            guestButton.interactable = !busy;
-        if (newGuestButton != null)
-            newGuestButton.interactable = !busy;
+        enteringGame = busy;
+        soloButton.interactable = coopButton.interactable = !busy;
+        cancelButton.gameObject.SetActive(busy);
+        statusText.text = message;
+        statusText.gameObject.SetActive(message.Length > 0);
     }
 
     private void Stretch(RectTransform rect)

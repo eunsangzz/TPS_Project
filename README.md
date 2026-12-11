@@ -2,11 +2,38 @@
 
 Unity `6000.6.3f1` 프로젝트는 `TpsProject/`에 있습니다. 계정·솔로 기록 서버는 `Server/README.md`를 참고합니다.
 
+## Steam 전용 계정과 오프라인 플레이
+
+Windows와 macOS의 Unity 에디터 및 개발용 플레이어에서 Steamworks.NET `2025.165.0`과 Spacewar 테스트 App ID `480`을 사용합니다. 처음 프로젝트를 열 때 Git이 필요합니다. Steam을 먼저 실행하고 로그인한 뒤 게임을 시작합니다. Steam 친구에게 Spacewar 실행 상태가 보일 수 있습니다.
+
+- Unity에서 `Assets/Scenes/Login.unity`를 재생하면 Steam 닉네임과 아바타가 자동으로 표시됩니다. Steam을 사용할 수 없으면 오프라인 게스트로 시작합니다. Steam에 로그인한 뒤 **RETRY STEAM**으로 다시 연결할 수 있습니다. `-noSteam`은 Steam을 명시적으로 끄며 `-coopServer`에서는 로그인 서비스를 시작하지 않습니다.
+- **SOLO**는 로그인 없이도 플레이할 수 있습니다. 오프라인 게스트는 이 PC에서만 쓰는 표시이며 서버에 계정이나 점수를 생성하지 않습니다.
+- **MULTIPLAYER (2 PLAYERS)**와 온라인 저장은 Steam 티켓 검증에 성공한 계정만 사용합니다. 자체 회원가입·비밀번호·온라인 게스트는 지원하지 않습니다. 현재 테스트 App ID `480`은 로컬 전용입니다. 서버 설정이 없으면 멀티플레이를 선택했을 때 안내를 표시하고 솔로 메뉴를 유지합니다.
+- 정식 연결에는 [Steam 인증 서버 설정](Server/README.md#steam-계정-설정)이 필요합니다. 서버 설정 후 `GameAuthClient.cs`의 `OnlineAppId`와 `ServerUrl`에 전용 App ID와 신뢰하는 HTTPS API 주소를 반영하고, 개발용 `TpsProject/steam_appid.txt`도 같은 번호로 맞춥니다. Steam에 업로드할 파일에는 `steam_appid.txt`와 Publisher Web API Key를 포함하지 않습니다.
+- 설정된 빌드는 Steam 프로필이 확인되면 자동 인증을 시도합니다. 게임 클라이언트는 티켓과 표시용 닉네임을 서버에 전송하고 아바타는 로컬에 유지합니다. 이전 버전의 인증 캐시는 게임 시작 시 정리합니다. 온라인 세션을 만들 수 없으면 솔로를 이용할 수 있습니다.
+
+개발 빌드는 실행 파일 또는 앱 번들 옆에 `steam_appid.txt`를 복사합니다. 아래 명령은 저장소 최상위에서 실행합니다.
+
+**Windows PowerShell**
+
+```powershell
+Push-Location TpsProject/Builds/CoopWindows
+try { .\TPSCoop.exe } finally { Pop-Location }
+```
+
+**macOS 터미널**
+
+```bash
+(cd TpsProject/Builds/CoopMac && ./TPSCoop.app/Contents/MacOS/TpsProject)
+```
+
+App ID `480`에서 `-requireSteam`은 실제 Steam 티켓 발급과 취소까지 확인하고 티켓을 외부 서버에 전송하지 않습니다. Unity 배치 Play 검사는 `-batchmode -nographics -executeMethod SteamClientChecks.RunBatch`에 `-requireSteam` 또는 `-noSteam`을 추가합니다. 검사 코드가 Play 진입 후 에디터를 종료하므로 `-quit`은 생략합니다.
+
 ## 2인 협동 테스트
 
-같은 버전의 Windows 빌드 폴더 전체를 각 PC에 복사합니다. `TPSCoop.exe`만 복사하면 실행되지 않습니다.
+같은 소스 버전에서 만든 운영체제별 빌드를 사용합니다. Windows는 `Builds/CoopWindows/` 폴더 전체, Apple Silicon Mac은 `Builds/CoopMac/TPSCoop.app` 전체가 필요합니다. `TPSCoop.exe`만 복사하면 실행되지 않습니다. Mac 빌드·실행 절차와 교차 플레이 검증 범위는 아래를 참고합니다.
 
-1. 로그인 화면에서 **CO-OP TEST (2 PLAYERS)**를 선택합니다. 기존 계정 로그인은 필요하지 않습니다.
+1. 각자 다른 Steam 계정으로 실행하고 온라인 인증 후 **MULTIPLAYER (2 PLAYERS)**를 선택합니다. Relay 운영 전 [Custom ID 설정](Server/README.md#협동-계정-인증-설정)이 필요합니다.
 2. 한 명은 **CREATE ROOM**, 다른 한 명은 표시된 코드를 입력하고 **JOIN**을 선택합니다.
 3. 방장 화면에서 두 명 접속을 확인하고 **START MATCH**를 누릅니다.
 4. WASD 이동, Shift 달리기, 마우스 시점, 우클릭 조준, 좌클릭 소총 발사, R 재장전, Esc 메뉴를 사용합니다. **Tab을 누르는 동안** 현재 판의 전투 기록과 본인 스킬을 확인합니다.
@@ -28,7 +55,7 @@ Unity `6000.6.3f1` 프로젝트는 `TpsProject/`에 있습니다. 계정·솔로
 
 ### 로컬 전용 서버와 직접 접속
 
-Unity `6000.6.3f1`의 같은 Windows 빌드로 **서버 1개 + 플레이어 2개**를 실행합니다. 서버는 플레이어 없이 `StartServer()`로 실행되며, 이 경로는 Unity Authentication/Lobby/Relay와 기존 계정 서버를 사용하지 않습니다. 첫 버전은 Windows 플레이어 실행 파일의 화면 없는 실행 방식이며 Dedicated Server 빌드 모듈 최적화는 적용하지 않았습니다.
+Unity `6000.6.3f1`의 같은 소스 버전에서 만든 빌드로 **서버 1개 + 플레이어 2개**를 실행합니다. 아래 서버 명령은 Windows용이며, 클라이언트에는 Windows 또는 Apple Silicon Mac 빌드를 사용합니다. 서버는 플레이어 없이 `StartServer()`로 실행되며, 이 경로는 Unity Authentication/Lobby/Relay와 기존 계정 서버를 사용하지 않습니다. Windows 플레이어 실행 파일의 화면 없는 실행 방식이며 Dedicated Server 빌드 모듈 최적화는 적용하지 않았습니다. 실제 Windows↔Mac LAN 검증 상태는 아래에 별도로 기록합니다.
 
 저장소 루트의 Windows PowerShell에서:
 
@@ -40,7 +67,7 @@ $coopServer = Start-Process $coopExe -ArgumentList "-batchmode -nographics -coop
 $coopServer.Id
 ```
 
-플레이어는 게임의 **CO-OP TEST → MODE: RELAY (SWITCH)** 버튼으로 **DIRECT IP**를 선택합니다. 같은 PC에서는 `127.0.0.1`과 `7777`을 입력하고 JOIN을 누릅니다. 같은 공유기의 다른 PC에서는 **서버 PC의 LAN IPv4 주소**를 입력합니다. Windows에서 `ipconfig`로 확인할 수 있으며, `0.0.0.0`은 접속 주소로 입력하지 않습니다. Windows 방화벽은 서버 실행 파일의 개인 네트워크 UDP 수신을 허용해야 합니다. 이 작업은 방화벽을 자동 변경하지 않습니다.
+Direct IP는 개발용입니다. 개발 빌드의 명령행에서 아래의 `-coopConnect`로 접속하거나, `-coopDirectDev`로 실행하고 멀티 메뉴에서 **DIRECT IP** 모드를 사용합니다. 개발용 Direct IP는 Steam 인증을 거치지 않습니다. 같은 PC에서는 `127.0.0.1`과 `7777`을 입력하고 JOIN을 누릅니다. 같은 공유기의 다른 PC에서는 **서버 PC의 LAN IPv4 주소**를 입력합니다. Windows에서 `ipconfig`로 확인할 수 있으며, `0.0.0.0`은 접속 주소로 입력하지 않습니다. Windows 방화벽은 서버 실행 파일의 개인 네트워크 UDP 수신을 허용해야 합니다. 이 작업은 방화벽을 자동 변경하지 않습니다.
 
 두 플레이어가 각각 **READY**를 눌러야 맵을 로드하고 전투를 시작합니다. 시작 전에는 **CANCEL READY**로 준비를 취소할 수 있습니다. 대기 중 한 명이 퇴장하면 남은 사람의 준비도 해제됩니다. 경기 도중에는 추가 참가를 받지 않습니다. 전멸 결과는 퇴장 전까지 표시하며, 경기·결과 화면에서 한 명이 나가면 양쪽이 로그인 화면으로 돌아갑니다. 서버는 같은 포트에서 다음 두 명을 기다립니다.
 
@@ -55,7 +82,7 @@ Start-Process $coopExe -ArgumentList '-coopConnect 127.0.0.1 -coopPort 7777'
 
 접속 대기는 최대 15초이며 실패하거나 취소한 후 다시 접속할 수 있습니다. IP는 IPv4 숫자 형식, 포트는 `1–65535`를 사용합니다. 외부 인터넷 접속·포트 포워딩·로그인 인증·진행 중 재접속은 지원 범위가 아닙니다. 현재 프로토콜은 **6**이며 이동과 전투의 최종 판정은 서버가 맡습니다. 구버전과는 호환되지 않으므로 서버와 두 클라이언트 모두 같은 새 빌드를 사용합니다.
 
-macOS 터미널에서는 이 Windows 실행 파일을 실행할 수 없습니다. 아래 macOS Unity 명령은 소스 컴파일·규칙 확인용이며, Mac 실행 파일 제작과 LAN 플레이는 별도 검증해야 합니다.
+macOS에서는 Windows 실행 파일 대신 아래 절차로 만든 `TPSCoop.app`을 실행합니다. Mac에서 DIRECT IP로 접속할 때는 Windows 서버 PC의 LAN IPv4를 입력합니다. `127.0.0.1`은 실행 중인 Mac 자신을 가리키므로 다른 PC의 서버에 접속할 때 사용하지 않습니다.
 
 ### 전용 서버 자동 검사
 
@@ -94,8 +121,8 @@ $serverTest.ExitCode, $clientA.ExitCode, $clientB.ExitCode
 ### 기존 Relay 구성
 
 - Netcode for GameObjects `2.13.3`, Multiplayer Services SDK `2.3.3`, Unity Transport를 사용합니다. 의존성의 실제 버전은 `Packages/packages-lock.json`으로 고정합니다.
-- 프로젝트에 연결된 Unity Cloud에서 Authentication 익명 로그인, Lobby, Relay를 사용할 수 있어야 합니다. 다른 Cloud 프로젝트로 옮기면 해당 프로젝트의 서비스도 설정해야 합니다.
-- `CoopSessionController`가 익명 인증, 비공개 2인 세션, 초대 코드, 방 잠금, 씬 로딩, 연결 종료를 관리합니다.
+- 프로젝트에 연결된 Unity Cloud에서 Authentication Custom ID, Lobby, Relay를 사용할 수 있어야 합니다. 다른 Cloud 프로젝트로 옮기면 해당 프로젝트의 서비스도 설정해야 합니다.
+- `CoopSessionController`가 게임 계정 인증과 일회용 입장 승인, 비공개 2인 세션, 초대 코드, 방 잠금, 씬 로딩, 연결 종료를 관리합니다.
 - `CoopMatchController`가 두 플레이어의 초기화 완료 후 전투를 시작하고 웨이브·처치 점수·전멸을 관리합니다.
 - 플레이어 이동·충돌·회전·조준과 체력·탄약·재장전·명중·적 AI는 방장의 서버가 확정합니다. 내 캐릭터는 로컬 이동 예측과 서버 보정을 사용하고, 다른 캐릭터는 서버 위치를 보간합니다. 전용 서버와 동일한 입력 검증을 사용합니다.
 - `CoopScene`과 네트워크 프리팹은 기존 모델·맵·무기 데이터를 재사용합니다. 솔로 씬과 플레이어 로직은 별도로 유지합니다.
@@ -198,15 +225,24 @@ $env:UNITY_EDITOR = Join-Path $env:ProgramFiles 'Unity/Hub/Editor/6000.6.3f1/Edi
 $coopProject = Join-Path (Get-Location) 'TpsProject'
 
 # 전체 컴파일과 발사 규칙·기존 적 전투 회귀 검사
-$coopProcess = Start-Process $env:UNITY_EDITOR -ArgumentList "-batchmode -nographics -quit -projectPath `"$coopProject`" -executeMethod CoopRulesChecks.RunBatch -logFile `"$coopProject/Logs/CoopRulesChecks.log`"" -WindowStyle Hidden -PassThru
+$coopProcess = Start-Process $env:UNITY_EDITOR -ArgumentList "-batchmode -nographics -quit -buildTarget Win64 -projectPath `"$coopProject`" -executeMethod CoopRulesChecks.RunBatch -logFile `"$coopProject/Logs/CoopRulesChecks.log`"" -WindowStyle Hidden -PassThru
 $coopProcess.WaitForExit()
 $coopProcess.ExitCode
 
 # Windows 개발 빌드: TpsProject/Builds/CoopWindows/TPSCoop.exe
-$coopProcess = Start-Process $env:UNITY_EDITOR -ArgumentList "-batchmode -nographics -quit -projectPath `"$coopProject`" -executeMethod CoopSceneSetup.BuildWindows -logFile `"$coopProject/Logs/CoopWindowsBuild.log`"" -WindowStyle Hidden -PassThru
+$coopProcess = Start-Process $env:UNITY_EDITOR -ArgumentList "-batchmode -nographics -quit -buildTarget Win64 -projectPath `"$coopProject`" -executeMethod CoopSceneSetup.BuildWindows -logFile `"$coopProject/Logs/CoopWindowsBuild.log`"" -WindowStyle Hidden -PassThru
+$coopProcess.WaitForExit()
+$coopProcess.ExitCode
+
+# 선택: Windows에서 Apple Silicon Mac 앱 생성 (Unity Hub의 Mac Build Support 필요)
+$coopProcess = Start-Process $env:UNITY_EDITOR -ArgumentList "-batchmode -nographics -quit -buildTarget OSXUniversal -projectPath `"$coopProject`" -executeMethod CoopSceneSetup.BuildMac -logFile `"$coopProject/Logs/CoopMacBuild-Windows.log`"" -WindowStyle Hidden -PassThru
 $coopProcess.WaitForExit()
 $coopProcess.ExitCode
 ```
+
+Unity 메뉴 **Tools → Coop → Build Windows / Build Mac**으로도 빌드할 수 있습니다. `Build Mac`은 Apple Silicon ARM64·Mono 개발 빌드를 생성합니다. 명령행의 `OSXUniversal`은 macOS 플랫폼 선택 이름이며, 결과물의 CPU는 빌드 코드에서 ARM64로 지정합니다. 빌드 중 임시 변경한 Mac 아키텍처·스크립팅 백엔드는 종료 시 복구합니다. 플랫폼을 바꾸면 로컬 캐시 재임포트에 시간이 걸릴 수 있습니다.
+
+빌드에는 활성 씬 `Login`(첫 번째), `MainScene`, `CoopScene`과 `CoopAssets`의 기존 프리팹·소총 참조가 필요합니다. 누락 시 빌드는 원인을 출력하고 실패합니다. 빌드 명령은 씬·프리팹을 재생성하지 않습니다.
 
 Unity 메뉴 **Tools → Coop → Build Scene And Prefabs**는 협동 씬·프리팹을 원본 솔로 씬에서 다시 생성합니다. 협동 에셋에 수동 수정이 있다면 먼저 보존해야 합니다. 기존 에셋의 GUID는 유지됩니다.
 
@@ -224,15 +260,70 @@ Unity 메뉴 **Tools → Coop → Build Scene And Prefabs**는 협동 씬·프�
 
 ### macOS 터미널
 
-macOS에서는 동일한 Unity 버전으로 컴파일·규칙 검사를 수행합니다. 이 명령은 Windows 실행 파일 검증을 대신하지 않습니다.
+Apple Silicon Mac에 Unity Hub로 **Unity 6000.6.3f1 Apple Silicon Editor와 Mac Build Support (Mono)**를 설치합니다. 각 컴퓨터에서 저장소를 따로 clone하고 같은 소스 버전을 사용합니다. `Library` 등 캐시를 복사하지 않습니다. 프로젝트의 macOS 최소 버전 설정은 `12.0`이며, 실제 기기의 Unity 지원 요건도 확인합니다. 아래 명령은 저장소 루트에서 실행하고, 각 명령의 종료 코드가 0인지 확인한 뒤 다음 단계로 진행합니다.
 
 ```bash
 export UNITY_EDITOR='/Applications/Unity/Hub/Editor/6000.6.3f1/Unity.app/Contents/MacOS/Unity'
-"$UNITY_EDITOR" -batchmode -nographics -quit \
+mkdir -p "$PWD/TpsProject/Logs"
+"$UNITY_EDITOR" -batchmode -nographics -quit -buildTarget OSXUniversal \
   -projectPath "$PWD/TpsProject" \
   -executeMethod CoopRulesChecks.RunBatch \
   -logFile "$PWD/TpsProject/Logs/CoopRulesChecks-Mac.log"
+echo $?
+
+"$UNITY_EDITOR" -batchmode -nographics -quit -buildTarget OSXUniversal \
+  -projectPath "$PWD/TpsProject" \
+  -executeMethod CoopSceneSetup.BuildMac \
+  -logFile "$PWD/TpsProject/Logs/CoopMacBuild-Mac.log"
+echo $?
+
+open "$PWD/TpsProject/Builds/CoopMac/TPSCoop.app"
 ```
+
+Windows에서 생성한 앱은 `TPSCoop.app` **전체**를 Mac으로 복사합니다. 앱이 들어 있는 폴더에 맞춰 `coopApp`을 설정하고 실행 권한을 복구합니다. Mac에서 직접 빌드했다면 보통 이 과정은 필요하지 않습니다.
+
+```bash
+coopApp="$PWD/TpsProject/Builds/CoopMac/TPSCoop.app"
+coopBinary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$coopApp/Contents/Info.plist")
+chmod +x "$coopApp/Contents/MacOS/$coopBinary"
+open "$coopApp"
+
+# 진단 로그를 지정해 직접 실행할 때 (실행 중인 앱을 먼저 종료)
+"$coopApp/Contents/MacOS/$coopBinary" -logFile "$PWD/TpsProject/Logs/CoopMacPlayer.log"
+```
+
+개인 테스트용 개발 앱이며 Developer ID 배포 서명·공증과 App Store 배포는 이번 범위에 포함하지 않습니다. 직접 만든 앱이 macOS 보안 확인에 걸리면 실행을 한 번 시도한 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 확인 없이 열기**에서 해당 앱만 허용합니다. 시스템 전체 보안 기능을 끄지 않습니다. 서명 오류로 실행되지 않으면 Mac에서 같은 소스로 직접 다시 빌드하고 로그를 확인합니다. Intel Mac은 이번 검증 대상이 아닙니다.
+
+### Windows ↔ Apple Silicon Mac 플레이 확인
+
+두 플랫폼은 동일한 Cloud 프로젝트·서비스 환경과 게임 소스 버전을 사용합니다. 운영체제별 방을 따로 만들지 않으며 인증된 Relay는 프로토콜 **7**, 개발용 Direct IP는 **6**을 사용합니다. 이전 빌드 대신 이번 소스로 만든 빌드를 양쪽에 준비합니다.
+
+1. **Relay:** 양쪽에서 서로 다른 Steam 계정으로 인증한 뒤 멀티플레이를 열고 Windows에서 CREATE ROOM → Mac에서 코드 JOIN → Windows에서 START MATCH를 실행합니다. 이어서 Mac에서 방을 만들고 Windows가 참가하는 반대 조합도 검사합니다. Relay는 두 PC가 같은 공유기에 있을 필요가 없습니다.
+2. 각 조합에서 이동·조준·사격·재장전, 상대 캐릭터 동기화, 스킬 선택, Tab 기록, 사망·관전·다음 웨이브 부활, 전멸 결과를 확인합니다. Esc 메뉴·마우스 잠금·포커스 복귀와 Mac의 셰이더·화면도 확인합니다.
+3. 한 명이 나가면 양쪽이 로그인으로 돌아오는지, 새 방을 만들어 다시 플레이할 수 있는지 확인합니다.
+4. **DIRECT IP:** 같은 LAN에서 위 Windows 서버를 실행합니다. Windows와 Mac 클라이언트에 서버 PC의 LAN IPv4와 포트를 입력하고 둘 다 READY를 누릅니다. 전투·퇴장·다음 경기를 확인합니다. Windows 서버 방화벽의 UDP 수신과 macOS의 로컬 네트워크 접근 요청을 해당 앱에 허용해야 할 수 있습니다.
+
+Mac 앱 생성 성공, Mac 실기 실행 성공, 두 OS의 교차 접속 성공은 서로 다른 검증입니다. 기존 자동 검사의 localhost 연결과 코드 파일 공유는 한 PC 내부의 검사이며, 두 컴퓨터의 교차 접속 성공을 입증하지 않습니다. 각 결과에 OS·CPU·Unity 버전·소스 버전·검사 범위와 해당 PC의 로컬 로그 위치를 기록합니다.
+
+### Mac 빌드 지원 검증 — 2026-10-22
+
+환경: **Windows 11 Pro x64 / AMD Ryzen 9 7900X3D / Unity 6000.6.3f1**. 기준 커밋 `87469645`에 Mac 빌드 코드·문서 변경을 적용한 작업 트리로 검사했습니다. 엔진·패키지·네트워크 프로토콜은 변경하지 않았습니다.
+
+| 검증 범위 | 결과 |
+| --- | --- |
+| Unity 전체 C# 컴파일·기존 협동 규칙 | 통과. 입력·발사·지연 보상 규칙과 기존 적 전투 회귀 검사 포함 |
+| Mac 모듈 없는 환경의 C# 참조 검사 | Mac 지원 DLL 참조를 제외하면 발생하던 Editor 컴파일 오류를 재현한 뒤 수정, 동일 컴파일 검사 종료 코드 0. 실제 모듈 제거·재설치는 하지 않음 |
+| Windows 실행 파일 빌드 | 최종 변경으로 성공, 종료 코드 0. `Builds/CoopWindows/TPSCoop.exe` |
+| Windows에서 Mac 앱 빌드 | 최종 변경으로 성공, 종료 코드 0. `Builds/CoopMac/TPSCoop.app`. 앱 실행 바이너리·UnityPlayer·Mono 런타임의 Mach-O ARM64 헤더 확인 |
+| Windows 로컬 2프로세스 실행 | 방장·참가자 모두 PASS, 종료 코드 0. 3개 웨이브·전투·스킬·부활·종료 검사 |
+| Windows 실제 Relay 2프로세스 실행 | 익명 인증·방 생성·참가 및 동일 협동 검사 양쪽 PASS, 종료 코드 0 |
+| Unity Editor Play 검사 | 이번 빌드 기능 변경에서는 별도 실행하지 않음. 위 실행 파일 검증과 구분 |
+| Mac에서 컴파일·빌드·실기 실행 | 미실행. 현재 연결된 실행 환경이 Windows이므로 Apple Silicon Mac에서 별도 확인 필요 |
+| Windows↔Mac Relay 양방향·실제 LAN 접속 | 미실행. Mac 실기와 두 컴퓨터에서 위 수동 절차 수행 필요 |
+
+로그는 **이 Windows PC에만 있는 Git 제외 파일**입니다. 모두 `TpsProject/Logs/` 아래의 `MacCrossplay-Rules.log`, `MacCrossplay-NoMacModule-{Before,After}.log`, `MacCrossplay-WindowsBuildFinal.log`, `MacCrossplay-MacBuildFinal.log`, `MacCrossplay-Smoke{Host,Client}.log`, `MacCrossplay-Relay{Host,Client}.log`입니다. 기존 API 사용 중단 및 일부 셰이더 경고는 남아 있습니다.
+
+다음 한 가지 작업은 **Apple Silicon Mac에서 같은 소스로 앱을 빌드·실행하고 Windows가 만든 Relay 방에 참가하는 것**입니다. 이후 방장 역할을 바꾼 Relay 검사와 Windows 서버에 대한 LAN 검사를 수행합니다. 이 결과가 확인되기 전까지 Windows↔Mac 교차 플레이 검증 완료로 간주하지 않습니다.
 
 ## 자동 2프로세스 테스트
 
@@ -240,7 +331,7 @@ export UNITY_EDITOR='/Applications/Unity/Hub/Editor/6000.6.3f1/Unity.app/Content
 
 두 프로세스 모두에 `-coopDisconnectDuringSelection host` 또는 `-coopDisconnectDuringSelection client`를 추가하면 지정한 역할이 스킬 선택 중 나갔을 때 양쪽의 UI·씬·시간 상태가 정리되는지 별도로 검사합니다.
 
-실제 Relay를 경유하려면 두 프로세스에 같은 **존재하지 않는 임시 파일 경로**를 `-coopCodeFile`로 전달하고 서로 다른 `-coopProfile`을 지정합니다. 방장은 코드 파일을 원자적으로 만들고, 참가자는 그 코드를 읽어 참가합니다. 성공 후 코드는 삭제합니다. 이 파일은 자동 검사 전용이며, 일반 플레이어는 화면의 코드를 직접 전달합니다.
+실제 Relay 검사에는 시작 전 각 프로세스 환경에 서로 다른 유효한 게임 세션 토큰을 `TPS_COOP_TEST_TOKEN`으로 설정합니다. Editor의 `CoopRelayChecks`도 같은 변수를 사용합니다. 토큰 대신 방 코드만 서로 전달합니다. 두 프로세스에 같은 **존재하지 않는 임시 파일 경로**를 `-coopCodeFile`로 전달하고 서로 다른 `-coopProfile`을 지정합니다. 방장은 코드 파일을 원자적으로 만들고, 참가자는 그 코드를 읽어 참가합니다. 성공 후 코드는 삭제합니다. 이 파일은 자동 검사 전용이며, 일반 플레이어는 화면의 코드를 직접 전달합니다.
 
 검증 결과와 남은 수동 확인 항목은 아래에 기록합니다. `Logs/`의 로그는 해당 PC에만 존재합니다.
 

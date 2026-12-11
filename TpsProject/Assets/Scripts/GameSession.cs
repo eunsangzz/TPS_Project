@@ -28,6 +28,9 @@ public class GameSession : MonoBehaviour
         }
 
         Instance = this;
+        // Retire unused plaintext credentials from pre-Steam versions, leaving gameplay saves intact.
+        foreach (string key in new[] { "GuestResumeToken", "AuthToken", "AuthUserId", "AuthDisplayName" })
+            if (PlayerPrefs.HasKey(key)) PlayerPrefs.DeleteKey(key);
         DontDestroyOnLoad(gameObject);
 
         AuthClient = GetComponent<GameAuthClient>();

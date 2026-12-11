@@ -51,7 +51,8 @@ public class RunResultUI : MonoBehaviour
     {
         if (saveState == null) return;
         ScoreClient client = GameSession.Instance != null ? GameSession.Instance.ScoreClient : null;
-        saveState.text = client != null ? $"BEST {client.BestScore:N0}   {client.SaveStatus}" : "Offline - score not saved";
+        saveState.text = client != null && GameSession.Instance.AuthClient.IsSignedIn
+            ? $"BEST {client.BestScore:N0}   {client.SaveStatus}" : "Offline - score not saved";
     }
 
     private Text MakeText(string value, int size, float y)

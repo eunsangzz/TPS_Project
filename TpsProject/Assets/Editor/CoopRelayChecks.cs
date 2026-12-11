@@ -15,8 +15,18 @@ public static class CoopRelayChecks
         EditorApplication.playModeStateChanged += state =>
         {
             if (state != PlayModeStateChange.EnteredPlayMode || !SessionState.GetBool(Active, false)) return;
-            EditorApplication.delayCall += () =>
+            EditorApplication.delayCall += async () =>
             {
+                try
+                {
+                    await GameSession.GetOrCreate().AuthClient.UseSmokeSession(Environment.GetEnvironmentVariable("TPS_COOP_TEST_TOKEN"));
+                }
+                catch (Exception)
+                {
+                    Debug.LogError("[CoopRelay] Set a valid TPS_COOP_TEST_TOKEN before starting this check.");
+                    Finish(1);
+                    return;
+                }
                 CoopSessionController.Open();
                 CoopSessionController.Instance.CreateRoom();
                 deadline = EditorApplication.timeSinceStartup + 100;
@@ -38,7 +48,7 @@ public static class CoopRelayChecks
         if (EditorApplication.timeSinceStartup > deadline)
         { Debug.LogError("[CoopRelay] Service check timed out."); Finish(1); return; }
         if (session == null || session.Busy) return;
-        if (closing) { Debug.Log("[CoopRelay] PASS: UGS anonymous authentication, private 2-player session, Relay host, invitation code and leave."); Finish(0); return; }
+        if (closing) { Debug.Log("[CoopRelay] PASS: account authentication, private 2-player session, Relay host, invitation code and leave."); Finish(0); return; }
         if (!session.Connected || string.IsNullOrEmpty(session.Code))
         { Debug.LogError("[CoopRelay] BLOCKED: " + session.Status); Finish(1); return; }
         closing = true;

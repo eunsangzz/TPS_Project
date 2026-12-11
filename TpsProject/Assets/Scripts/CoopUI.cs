@@ -40,7 +40,9 @@ public class CoopUI : MonoBehaviour
         GameUIInput.EnsureEventSystem(transform);
         menu = Panel("RoomMenu", canvasObject.transform, new Color(0.035f, 0.055f, 0.075f, 1));
         Label(menu.transform, "2 PLAYER CO-OP", 34, new Vector2(0, 285), new Vector2(780, 55));
+        directMode = CoopLaunch.ShowDirectMode && GameSession.Instance?.AuthClient?.IsSignedIn != true;
         mode = Button(menu.transform, "MODE: RELAY", new Vector2(0, 220), () => directMode = !directMode);
+        mode.gameObject.SetActive(CoopLaunch.ShowDirectMode);
         status = Label(menu.transform, "", 19, new Vector2(0, 155), new Vector2(850, 85));
         code = Label(menu.transform, "", 20, new Vector2(0, 70), new Vector2(850, 75));
         var inputRoot = new GameObject("InvitationCode", typeof(RectTransform), typeof(Image), typeof(TMP_InputField));

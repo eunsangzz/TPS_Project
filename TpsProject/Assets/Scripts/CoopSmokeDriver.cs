@@ -71,6 +71,12 @@ public class CoopSmokeDriver : MonoBehaviour
     {
         CoopSessionController.Open();
         var session = CoopSessionController.Instance;
+        if (relay)
+        {
+            var signIn = GameSession.GetOrCreate().AuthClient.UseSmokeSession(Environment.GetEnvironmentVariable("TPS_COOP_TEST_TOKEN"));
+            while (!signIn.IsCompleted) yield return null;
+            signIn.GetAwaiter().GetResult();
+        }
         if (!relay) session.StartLocalTest(host, 17877);
         else if (host)
         {

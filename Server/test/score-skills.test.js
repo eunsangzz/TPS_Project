@@ -21,7 +21,7 @@ test("score builds migrate and remain paired with their run", async (t) => {
   await new Promise((resolve) => server.once("listening", resolve));
   t.after(async () => { await new Promise((resolve) => server.close(resolve)); await db.close(); });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const session = await store.createSession({ id: "build_tester", displayName: "Build tester", isGuest: true });
+  const session = await store.createSteamSession("76561198000000001", "Build tester", "ab".repeat(32));
   const runA = "a".repeat(32);
   const runB = "b".repeat(32);
   const runC = "c".repeat(32);
@@ -32,9 +32,9 @@ test("score builds migrate and remain paired with their run", async (t) => {
   const first = [{ id: "PowerRounds", level: 1 }];
   const richer = [{ id: "HeavyStrike", level: 1 }, { id: "PowerRounds", level: 2 }];
   assert.deepEqual((await save({ score: 500, runId: runA, skills: first })).body.playerData.bestSkills, first);
-  const timestamp = (await db.query("SELECT best_score_at FROM players WHERE user_id = 'build_tester'")).rows[0].best_score_at;
+  const timestamp = (await db.query("SELECT best_score_at FROM players WHERE user_id = $1", [session.user.id])).rows[0].best_score_at;
   assert.deepEqual((await save({ score: 500, runId: runA, skills: richer })).body.playerData.bestSkills, richer);
-  assert.deepEqual((await db.query("SELECT best_score_at FROM players WHERE user_id = 'build_tester'")).rows[0].best_score_at, timestamp);
+  assert.deepEqual((await db.query("SELECT best_score_at FROM players WHERE user_id = $1", [session.user.id])).rows[0].best_score_at, timestamp);
   for (const body of [
     { score: 500, runId: runA, skills: first },
     { score: 500, runId: runB, skills: [{ id: "WideSwing", level: 3 }, { id: "Toughness", level: 3 }] },
@@ -48,7 +48,7 @@ test("score builds migrate and remain paired with their run", async (t) => {
     [{ id: "HeavyStrike", level: 1.5 }], [first[0], first[0]], Array(10).fill(first[0])];
   for (const skills of badSkills) assert.equal((await save({ score: 1000, runId: runA, skills })).status, 400);
   for (const runId of [true, {}, "abc", "a".repeat(33)]) assert.equal((await save({ score: 1000, runId, skills: [] })).status, 400);
-  assert.equal((await store.getPlayer("build_tester")).bestScore, 500);
+  assert.equal((await store.getPlayer(session.user.id)).bestScore, 500);
 
   const contenders = [
     { score: 2000, runId: runA, skills: [{ id: "HeavyStrike", level: 2 }] },
@@ -56,7 +56,7 @@ test("score builds migrate and remain paired with their run", async (t) => {
     { score: 3000, runId: runC, skills: [{ id: "WideSwing", level: 3 }] },
   ];
   await Promise.all(contenders.map(save));
-  const best = await store.getPlayer("build_tester");
+  const best = await store.getPlayer(session.user.id);
   assert.equal(best.bestScore, 3000);
   assert.deepEqual(best.bestSkills, contenders.find((value) => value.runId === best.bestRunId).skills);
   const entries = await (await fetch(base + "/leaderboard")).json();

@@ -6,7 +6,9 @@ using UnityEngine;
 // Shared by startup and UI so a server never initializes the login services.
 public static class CoopLaunch
 {
-    public static bool IsServer => Array.IndexOf(Environment.GetCommandLineArgs(), "-coopServer") >= 0;
+    public static bool IsServer => Debug.isDebugBuild && Array.IndexOf(Environment.GetCommandLineArgs(), "-coopServer") >= 0;
+    public static bool ShowDirectMode => Debug.isDebugBuild &&
+        Array.IndexOf(Environment.GetCommandLineArgs(), "-coopDirectDev") >= 0;
 
     public static bool ValidAddress(string value) =>
         !string.IsNullOrWhiteSpace(value) && value.Split('.').Length == 4 &&
@@ -18,6 +20,7 @@ public static class CoopLaunch
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void Start()
     {
+        if (!Debug.isDebugBuild) return;
         string[] args = Environment.GetCommandLineArgs();
         int connect = Array.IndexOf(args, "-coopConnect");
         if (!IsServer && connect < 0) return;

@@ -2,12 +2,6 @@
 
 Node.js + PostgreSQL backend for Unity login, player data and a public top-ten leaderboard.
 
-Production URL:
-
-```text
-https://tps-project.onrender.com
-```
-
 ## Setup
 
 Requires Node.js 22.9+ and PostgreSQL. The server intentionally refuses to start
@@ -50,6 +44,22 @@ verification to work around a connection failure.
 Official docs: https://render.com/docs/postgresql-creating-connecting
 Free plan limitations: https://render.com/docs/free
 
+## Steam 계정 설정
+
+1. Steamworks에서 게임 전용 App ID와 해당 앱에 접근 권한이 있는 Publisher Web API Key를 준비합니다. 서버 환경에 `STEAM_APP_ID`와 `STEAM_PUBLISHER_KEY`를 설정합니다. 키는 서버 비밀 설정에만 보관합니다. `480`은 서버가 거부합니다.
+2. HTTPS 서버와 PostgreSQL을 구성합니다. Unity에는 전용 App ID와 HTTPS 주소만 설정합니다. 게임 로그인은 `POST /auth/steam` 하나만 사용하며 웹은 공개 순위만 표시합니다. 기존 로그인·가입·게스트와 브라우저 세션은 지원하지 않습니다.
+3. Unity가 Steam에서 `tps-project` 용도로 발급받은 티켓을 보내면 서버가 [Steam AuthenticateUserTicket](https://partner.steamgames.com/doc/webapi/ISteamUserAuth#AuthenticateUserTicket)으로 검증합니다. 서버에 고정한 앱과 용도를 사용합니다. 인증 키·티켓·전체 요청 URL을 로그에 남기지 않습니다.
+4. 검증된 Steam ID의 해시에서 내부 플레이어 ID를 만들고 표시용 닉네임과 기록을 저장합니다. 닉네임은 클라이언트 제공 값으로 신원 확인에 사용하지 않습니다. 세션 만료는 12시간이며 DB에는 토큰과 사용한 티켓의 해시를 보관합니다. 세션과 티켓 원문은 DB에 저장하지 않습니다.
+5. 기존 계정·점수 행은 삭제하지 않습니다. 이전 세션은 Steam 증명이 없어 거부되며 기존 계정과 Steam 계정을 닉네임으로 연결하지 않습니다. 기존 비밀번호 해시가 있으면 운영자가 보관 정책에 따라 별도 처리해야 합니다.
+
+## 협동 계정 인증 설정
+
+Steam 검증을 마친 자체 세션의 Bearer 토큰으로 `POST /multiplayer/auth`를 호출합니다. 기존 Unity Custom ID 연동과 방 입장권 검증을 유지하며 Unity의 Steam 공급자와 이중으로 로그인하지 않습니다. 설정 누락 시 온라인 협동은 활성화되지 않습니다.
+
+Unity Dashboard에서 게임과 같은 프로젝트·환경에 **Custom ID** 공급자를 활성화하고 서비스 계정에 **Player Authentication Token Issuer** 역할을 부여합니다. Render 웹 서비스 환경에 `UNITY_PROJECT_ID`, `UNITY_ENVIRONMENT_ID`, `UNITY_ENVIRONMENT_NAME`(현재 클라이언트는 `production`), `UNITY_SERVICE_KEY_ID`, `UNITY_SERVICE_KEY_SECRET`을 설정합니다. 서비스 계정 키는 서버에만 보관합니다. [Unity 공식 설정 절차](https://docs.unity.com/en-us/authentication/platform-signin/custom-id)
+
+서버 시작 시 기존 스키마에 `room_tickets` 테이블을 추가합니다. `POST /multiplayer/tickets`는 방 코드에 묶인 90초짜리 입장권을 발급하고, 방장은 자신의 로그인 세션으로 `POST /multiplayer/tickets/redeem`을 호출해 1회 사용 처리된 계정 ID를 확인합니다. 이전 입장권은 같은 로그인 세션이 새로 발급받으면 무효가 됩니다.
+
 ## Score Flow
 
 - Every run starts at score zero. Enemy kills enqueue the running total.
@@ -78,55 +88,25 @@ Free plan limitations: https://render.com/docs/free
   record. Reopening the game and signing
   into the same account retries a pending save. Force-quitting before success
   cannot guarantee the server has received it yet.
-- Login rankings show skill names and levels below each player. The browser portal
-  shows the personal best build and expandable skill lists in public rankings.
-  This is best-record metadata, not a match-history table or persistent skill unlocks.
-- Deploy the server changes before using the updated Unity client online. Startup
-  adds `best_skills`, `best_run_id` and `best_skill_revision` columns without erasing
-  existing records. No additional environment variables are needed. Old records
-  display no skill history; previously unrecorded choices cannot be recovered.
-
-## Identity and Security Limits
-
-- The browser portal is served at `/` on the same Render web service. It includes
-  registration, login, logout, personal best, personal rank and the public top ten.
-- New accounts register with a unique case-insensitive username (3-24 letters,
-  digits or underscores), a display name (1-32 characters) and a password
-  (12-128 characters). Passwords use salted asynchronous scrypt hashes, never
-  plaintext. The accounts table is added without resetting existing scores.
-- Register in the browser, then enter the same username/password in Unity.
-  `POST /auth/register` and `/auth/login` return bearer tokens for native clients.
-- Browser endpoints `/web/auth/register`, `/web/auth/login`, `/web/auth/logout`
-  use an HttpOnly, SameSite=Strict cookie (Secure over HTTPS).
-  They require same-origin JSON requests. `/web/me` returns the profile and rank,
-  but never returns a token or password hash. Browser tokens are not in localStorage.
-- Authentication requests are limited to 30 per IP per 15 minutes per server
-  process. Multiple server replicas need a shared rate-limit store. The Express
-  proxy configuration assumes one trusted reverse proxy, as used for this service.
-- Email verification, password recovery, MFA and conversion of guest accounts
-  into member accounts are not implemented. Keep your password; use a distinct
-  password for this development project.
-- `player` / `1234` is still a shared demonstration account. Everyone using it
-  shares one record; registered users get separate records. Set DEMO_PASSWORD to
-  change the demo password (and enter that password in Unity).
-- Guests get separate records. Unity stores a guest resume token on that device;
-  `CONTINUE AS GUEST` reuses the identity. `NEW GUEST` starts a different identity.
-  Uninstalling/clearing PlayerPrefs loses guest recovery. Sessions expire in 30 days.
-- Session token hashes live in PostgreSQL and survive web-service restarts.
-- The server validates score format and account ownership, but trusts the
-  client-reported score. PlayerPrefs are also editable. This is NOT anti-cheat;
-  do not use the leaderboard for prizes or a competitive production release.
-- Existing `Server/data/player-data.json` is left untouched and is not automatically
-  imported. The new DB starts with default player data. Back up any valued old data
-  before deploying. Production backups and permanent hosting must be configured
-  with your DB provider.
+- 공개 순위에는 닉네임, 점수, 스킬 기록을 표시합니다. 플레이어가 보내는 점수는 형식만 확인하므로 경쟁 보상에는 별도 서버 판정이 필요합니다.
 
 ## Tests
+
+Windows PowerShell
 
 ```powershell
 cd Server
 npm.cmd test
 ```
+
+macOS 터미널
+
+```bash
+cd Server
+npm test
+```
+
+테스트는 모의 Steam 검증기를 사용하며 실제 게임 키를 읽거나 외부에 티켓을 전송하지 않습니다.
 
 Tests run the actual SQL and HTTP endpoints against PGlite (an embedded PostgreSQL
 engine) in a temporary directory, including closing/reopening the DB. This checks
@@ -154,43 +134,4 @@ Expected response:
   "storage": "postgresql",
   "serverTime": "2026-08-31T00:00:00.000Z"
 }
-```
-
-## Auth Test
-
-Guest login:
-
-```powershell
-Invoke-RestMethod http://localhost:3000/auth/guest `
-  -Method Post `
-  -ContentType "application/json" `
-  -Body '{"displayName":"Guest"}'
-```
-
-Demo user login:
-
-```powershell
-Invoke-RestMethod http://localhost:3000/auth/login `
-  -Method Post `
-  -ContentType "application/json" `
-  -Body '{"username":"player","password":"1234"}'
-```
-
-Load player data with the returned token:
-
-```powershell
-$token = "paste-token-here"
-Invoke-RestMethod http://localhost:3000/player-data `
-  -Headers @{ Authorization = "Bearer $token" }
-```
-
-Save player data:
-
-```powershell
-$token = "paste-token-here"
-Invoke-RestMethod http://localhost:3000/player-data `
-  -Method Put `
-  -ContentType "application/json" `
-  -Headers @{ Authorization = "Bearer $token" } `
-  -Body '{"level":2,"xp":150,"coins":250,"selectedWeapon":"Rifle"}'
 ```

@@ -368,10 +368,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d323c524f533a504ca60300c1e4c4a70, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::GameAuthDebugUI
-  authClient: {fileID: 0}
-  username: player
-  password: 1234
-  guestDisplayName: Guest
 --- !u!114 &1594990548
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -384,10 +380,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 8db52f033220ef347b50d0952ea0fb31, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::GameAuthClient
-  serverBaseUrl: http://localhost:3000
-  username: player
-  password: 1234
-  guestDisplayName: Guest
 --- !u!4 &1594990549
 Transform:
   m_ObjectHideFlags: 0

@@ -23,10 +23,13 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions (expires_at);
 
--- Additive migration: existing guest and demo records keep their IDs and scores.
-CREATE TABLE IF NOT EXISTS accounts (
-    username VARCHAR(24) PRIMARY KEY,
-    user_id TEXT NOT NULL UNIQUE REFERENCES players(user_id) ON DELETE CASCADE,
-    password_hash TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+CREATE TABLE IF NOT EXISTS room_tickets (
+    session_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+    ticket_hash TEXT NOT NULL UNIQUE,
+    room_code VARCHAR(16) NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
 );
+
+-- A NULL proof marks pre-Steam sessions. Preserve legacy rows but never accept them.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS steam_ticket_hash TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS sessions_steam_ticket_idx ON sessions (steam_ticket_hash);
