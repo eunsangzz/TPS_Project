@@ -66,6 +66,7 @@ public class EnemyAI : MonoBehaviour
     public float meleeMoveSpeed = DefaultMeleeMoveSpeed;
     public float rangedMoveSpeed = 2.2f;
     public float turnSpeed = 10f;
+    [SerializeField, Min(1f)] private float meleeChaseTurnSpeed = 360f;
 
     [Header("Gunshot Hearing")]
     [SerializeField, Min(0f)] private float gunshotHearingRange = 30f;
@@ -79,6 +80,7 @@ public class EnemyAI : MonoBehaviour
     public Vector3 LastHeardShotPosition => lastHeardShotPosition;
 
     [Header("Melee Surround")]
+    [SerializeField, Min(0.1f)] private float meleeSurroundStartDistance = 4f;
     [SerializeField, Min(0.4f)] private float meleeSurroundRadius = 0.85f;
     [SerializeField, Min(0.4f)] private float meleeSurroundRingSpacing = 1.0f;
     [SerializeField, Min(0.1f)] private float meleeSurroundSampleRadius = 1.5f;
@@ -141,6 +143,8 @@ public class EnemyAI : MonoBehaviour
     private float lastFootstepNormalizedTime;
 
     private State state = State.Patrol;
+    private int meleeSurroundSlot = -1;
+    private readonly HashSet<int> occupiedSurroundSlots = new HashSet<int>();
     private CoverPoint currentCover;
 
     private float lastSeenTime = -999f;
@@ -205,6 +209,7 @@ public class EnemyAI : MonoBehaviour
 
     private void OnDisable()
     {
+        meleeSurroundSlot = -1;
         ActiveEnemies.Remove(this);
         ThirdPersonShooter.ShotFired -= HandlePlayerGunshot;
         hasHeardGunshot = false;
@@ -294,7 +299,15 @@ public class EnemyAI : MonoBehaviour
 
             case State.Chase:
                 UpdateChase(canSee);
-                FaceMoveDirection();
+                if (enemyType != EnemyType.Melee)
+                    FaceMoveDirection();
+                else if (state == State.Chase)
+                {
+                    if (agent.hasPath)
+                        SteerMeleeChase(agent.steeringTarget - transform.position, Time.deltaTime);
+                    else
+                        agent.speed = 0f;
+                }
                 break;
 
             case State.Attack:
@@ -365,6 +378,7 @@ public class EnemyAI : MonoBehaviour
     public void SetCoopTarget(Transform target)
     {
         if (player == target) return;
+        meleeSurroundSlot = -1;
         combat?.CancelPendingAttack();
         player = target;
         SetupSharedReferences();
@@ -655,6 +669,10 @@ public class EnemyAI : MonoBehaviour
     private void ChangeState(State next)
     {
         if (state == next) return;
+        if (next != State.Chase && next != State.Attack) meleeSurroundSlot = -1;
+
+        if (state == State.Chase && enemyType == EnemyType.Melee)
+            agent.speed = meleeMoveSpeed;
 
         bool leavingAttackState = state == State.Attack || state == State.PeekShoot;
         bool enteringAttackState = next == State.Attack || next == State.PeekShoot;
@@ -795,30 +813,67 @@ public class EnemyAI : MonoBehaviour
 
     private Vector3 GetMeleeSurroundDestination()
     {
-        int slotIndex = 0;
-        EntityId ownId = GetEntityId();
-        for (int i = ActiveEnemies.Count - 1; i >= 0; i--)
+        Vector3 center = player.position;
+        occupiedSurroundSlots.Clear();
+        bool hasNearbyAlly = false;
+        if (IsNearSurroundTarget(center))
         {
-            EnemyAI candidate = ActiveEnemies[i];
-            if (candidate == null)
+            foreach (EnemyAI ally in ActiveEnemies)
             {
-                ActiveEnemies.RemoveAt(i);
-                continue;
+                if (ally == null || ally == this || ally.enemyType != EnemyType.Melee || ally.player != player ||
+                    (ally.state != State.Chase && ally.state != State.Attack) || ally.isDodging ||
+                    (ally.health != null && ally.health.IsDead) || !ally.IsNearSurroundTarget(center)) continue;
+
+                hasNearbyAlly = true;
+                if (ally.meleeSurroundSlot >= 0) occupiedSurroundSlots.Add(ally.meleeSurroundSlot);
+                else if (ally.state == State.Attack)
+                {
+                    // A solo attacker may already be standing in the arriving group's first ring.
+                    occupiedSurroundSlots.Add(ClosestSurroundSlot(ally.transform.position - center, 0, null));
+                }
             }
-            if (candidate == this || candidate.enemyType != EnemyType.Melee || candidate.player != player) continue;
-            if (candidate.health != null && candidate.health.IsDead) continue;
-            if (candidate.GetEntityId() < ownId) slotIndex++;
         }
 
-        Vector3 playerForward = player.forward;
-        playerForward.y = 0f;
-        if (playerForward.sqrMagnitude < 0.001f) playerForward = Vector3.forward;
-        Quaternion playerFacing = Quaternion.LookRotation(playerForward.normalized, Vector3.up);
-        Vector3 offset = CalculateSurroundOffset(slotIndex, meleeSurroundRadius, meleeSurroundRingSpacing);
-        Vector3 desired = player.position + playerFacing * offset;
+        if (!hasNearbyAlly)
+        {
+            meleeSurroundSlot = -1;
+            return center;
+        }
+
+        // Keep an assigned approach side. Waiting outer rings can move in as spaces open.
+        for (int ring = 0; ring <= occupiedSurroundSlots.Count / SurroundSlotsPerRing; ring++)
+        {
+            if (meleeSurroundSlot >= 0 && meleeSurroundSlot / SurroundSlotsPerRing == ring &&
+                !occupiedSurroundSlots.Contains(meleeSurroundSlot)) break;
+            int slot = ClosestSurroundSlot(transform.position - center, ring, occupiedSurroundSlots);
+            if (slot < 0) continue;
+            meleeSurroundSlot = slot;
+            break;
+        }
+        Vector3 desired = center + CalculateSurroundOffset(meleeSurroundSlot, meleeSurroundRadius, meleeSurroundRingSpacing);
         if (NavMesh.SamplePosition(desired, out NavMeshHit sampled, meleeSurroundSampleRadius, NavMesh.AllAreas))
             return sampled.position;
-        return player.position;
+        return center;
+    }
+
+    private bool IsNearSurroundTarget(Vector3 center) =>
+        (transform.position - center).sqrMagnitude <= meleeSurroundStartDistance * meleeSurroundStartDistance;
+
+    private int ClosestSurroundSlot(Vector3 approach, int ring, HashSet<int> occupied)
+    {
+        int best = -1;
+        float bestDistance = float.PositiveInfinity;
+        int first = ring * SurroundSlotsPerRing;
+        for (int slot = first; slot < first + SurroundSlotsPerRing; slot++)
+        {
+            if (occupied != null && occupied.Contains(slot)) continue;
+            Vector3 offset = CalculateSurroundOffset(slot, meleeSurroundRadius, meleeSurroundRingSpacing);
+            float distance = (approach - offset).sqrMagnitude;
+            if (distance >= bestDistance) continue;
+            best = slot;
+            bestDistance = distance;
+        }
+        return best;
     }
 
     public static Vector3 CalculateSurroundOffset(int slotIndex, float innerRadius, float ringSpacing)
@@ -1205,7 +1260,7 @@ public class EnemyAI : MonoBehaviour
         animator.speed = enemyType == EnemyType.Melee && state == State.Attack
             ? Mathf.Max(1f, meleeAttackAnimationSpeed)
             : 1f;
-        float maxSpeed = Mathf.Max(agent.speed, 0.01f);
+        float maxSpeed = Mathf.Max(enemyType == EnemyType.Melee && !isDodging ? meleeMoveSpeed : agent.speed, 0.01f);
         float speed01 = agent.isStopped ? 0f : Mathf.Clamp01(agent.velocity.magnitude / maxSpeed);
         bool isMoving = speed01 > 0.05f;
         bool isAiming = enemyType == EnemyType.Ranged && (canSee || state == State.Attack || state == State.PeekShoot);
@@ -1322,6 +1377,23 @@ public class EnemyAI : MonoBehaviour
     {
         if (string.IsNullOrEmpty(paramName)) return false;
         return animatorParams.TryGetValue(paramName, out AnimatorControllerParameterType foundType) && foundType == type;
+    }
+
+    private void SteerMeleeChase(Vector3 direction, float deltaTime)
+    {
+        direction.y = 0f;
+        if (direction.sqrMagnitude < 0.0001f)
+        {
+            agent.speed = 0f;
+            return;
+        }
+
+        Transform body = modelRoot != null ? modelRoot : transform;
+        Quaternion heading = Quaternion.LookRotation(direction, Vector3.up);
+        float angle = Vector3.Angle(Vector3.ProjectOnPlane(body.forward, Vector3.up), direction);
+        agent.speed = meleeMoveSpeed * Mathf.InverseLerp(90f, 30f, angle);
+        body.rotation = Quaternion.RotateTowards(body.rotation, heading, meleeChaseTurnSpeed * deltaTime);
+        smoothDir = body.forward;
     }
 
     private void FaceMoveDirection()

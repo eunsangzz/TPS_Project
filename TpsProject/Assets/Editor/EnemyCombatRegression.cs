@@ -180,6 +180,7 @@ public static class EnemyCombatRegression
             Invoke(ai, "Awake");
             Expect(Mathf.Approximately(ai.meleeMoveSpeed, 5.4f) && Mathf.Approximately(agent.speed, 5.4f),
                 $"Melee movement speed is not 1.5x the previous 3.6 value (configured={ai.meleeMoveSpeed}, agent={agent.speed}).");
+            ValidateMeleeChaseTurn(ai, agent);
             Animator animator = enemy.GetComponent<Animator>();
             Transform rifle = enemy.GetComponentsInChildren<Transform>(true).FirstOrDefault(value => value.name == "AssaultRifle");
             Transform blade = enemy.GetComponentsInChildren<Transform>(true).FirstOrDefault(value => value.name == EnemyAI.MeleeWeaponName);
@@ -212,6 +213,24 @@ public static class EnemyCombatRegression
         }
         passed++;
         Debug.Log("[EnemyCombatRegression] PASS: dodgeable melee telegraph, surround slots, blade/rifle separation, melee attack, speed, locomotion multiplier, and Die animation.");
+    }
+
+    private static void ValidateMeleeChaseTurn(EnemyAI ai, NavMeshAgent agent)
+    {
+        MethodInfo steer = typeof(EnemyAI).GetMethod("SteerMeleeChase", PrivateInstance);
+        Transform body = ai.modelRoot != null ? ai.modelRoot : ai.transform;
+        Vector3 behind = -body.forward;
+        steer.Invoke(ai, new object[] { behind, 0.25f });
+        Expect(agent.speed == 0f && Mathf.Abs(Vector3.Angle(body.forward, behind) - 90f) < 0.1f,
+            "Melee enemy should rotate in place when the next path corner is behind it.");
+        steer.Invoke(ai, new object[] { behind, 1f / 12f });
+        Expect(agent.speed < 0.001f, "Melee enemy should still be stopped at a 90-degree turn.");
+        steer.Invoke(ai, new object[] { behind, 0.1f });
+        Expect(Mathf.Abs(agent.speed - ai.meleeMoveSpeed * 0.5f) < 0.001f,
+            "Melee enemy should advance at half speed at 60 degrees.");
+        steer.Invoke(ai, new object[] { behind, 0.1f });
+        Expect(Mathf.Approximately(agent.speed, ai.meleeMoveSpeed),
+            "Melee enemy should resume full speed within 30 degrees.");
     }
 
     public static void RunBatch()

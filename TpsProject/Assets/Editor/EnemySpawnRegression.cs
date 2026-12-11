@@ -56,15 +56,43 @@ public static class EnemySpawnRegression
                 surrounders[i] = new GameObject($"Surrounder {i}").AddComponent<EnemyAI>();
                 surrounders[i].enemyType = EnemyType.Melee;
                 surrounders[i].player = player;
+                surrounders[i].transform.position = Vector3.back * (8f + i);
+                FieldInfo state = typeof(EnemyAI).GetField("state", Private);
+                state.SetValue(surrounders[i], Enum.Parse(state.FieldType, "Chase"));
                 Invoke(surrounders[i], "OnEnable");
             }
+            Vector3 Destination(EnemyAI enemy) =>
+                (Vector3)typeof(EnemyAI).GetMethod("GetMeleeSurroundDestination", Private).Invoke(enemy, null);
+            Expect(Destination(surrounders[0]) == player.position, "Distant group should chase directly.");
+            surrounders[0].transform.position = Vector3.back * 3f;
+            Expect(Destination(surrounders[0]) == player.position, "One nearby chaser should approach directly.");
+            surrounders[1].transform.position = Vector3.back * 3.2f;
+            Expect(Destination(surrounders[2]) == player.position, "A distant chaser joined the nearby surround.");
+            surrounders[2].transform.position = Vector3.right * 3f;
             for (int i = 0; i < surrounders.Length; i++)
-                surroundDestinations[i] = (Vector3)typeof(EnemyAI).GetMethod("GetMeleeSurroundDestination", Private).Invoke(surrounders[i], null);
+                surroundDestinations[i] = Destination(surrounders[i]);
+            Expect(surroundDestinations[0].z < -0.5f, "The first chaser should keep its approach side.");
             for (int i = 0; i < surroundDestinations.Length; i++)
                 for (int j = i + 1; j < surroundDestinations.Length; j++)
                     Expect(Vector3.Distance(surroundDestinations[i], surroundDestinations[j]) > 0.4f,
                         "Melee enemies were assigned overlapping surround destinations.");
-            foreach (EnemyAI surrounder in surrounders) UnityEngine.Object.DestroyImmediate(surrounder.gameObject);
+            player.rotation = Quaternion.Euler(0f, 150f, 0f);
+            for (int i = 0; i < surrounders.Length; i++)
+                Expect(Vector3.Distance(Destination(surrounders[i]), surroundDestinations[i]) < 0.01f,
+                    "Turning in place moved a surround destination.");
+            player.position += Vector3.forward * 0.5f;
+            Expect(Vector3.Distance(Destination(surrounders[0]), surroundDestinations[0] + player.position) < 0.01f,
+                "A surround slot did not follow player translation.");
+            surrounders[1].SetCoopTarget(null);
+            surrounders[2].enemyType = EnemyType.Ranged;
+            Expect(Destination(surrounders[0]) == player.position,
+                "A ranged enemy or a chaser targeting another player counted as a melee ally.");
+            foreach (EnemyAI surrounder in surrounders)
+            {
+                Invoke(surrounder, "OnDisable");
+                UnityEngine.Object.DestroyImmediate(surrounder.gameObject);
+            }
+            player.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
 
             int[] quadrants = new int[4];
             int corners = 0;
