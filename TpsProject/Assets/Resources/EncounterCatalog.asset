@@ -1,0 +1,99 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8a7deb438c1b4e32bce08a4a4cc0f45f, type: 3}
+  m_Name: EncounterCatalog
+  m_EditorClassIdentifier: Assembly-CSharp::EnemySpawnCatalog
+  enemies:
+  - role: 0
+    soloPrefab: {fileID: 2836004475591695743, guid: f432554f564e69242897607d34218939, type: 3}
+    coopPrefab: {fileID: 9000189633685164823, guid: f8c6d27a4b606f94a8e964bf7588b90f, type: 3}
+    health: 120
+    speed: 5.4
+    damage: 10
+  - role: 1
+    soloPrefab: {fileID: 2836004475591695743, guid: 199b908833734dc4fb24557306ab0f27, type: 3}
+    coopPrefab: {fileID: 7059387255315405369, guid: 6625c1e7c9e215542acc0a51e787230f, type: 3}
+    health: 75
+    speed: 2.2
+    damage: 12
+  - role: 2
+    soloPrefab: {fileID: 2836004475591695743, guid: f432554f564e69242897607d34218939, type: 3}
+    coopPrefab: {fileID: 9000189633685164823, guid: f8c6d27a4b606f94a8e964bf7588b90f, type: 3}
+    health: 180
+    speed: 4.5
+    damage: 15
+  - role: 3
+    soloPrefab: {fileID: 2836004475591695743, guid: f432554f564e69242897607d34218939, type: 3}
+    coopPrefab: {fileID: 9000189633685164823, guid: f8c6d27a4b606f94a8e964bf7588b90f, type: 3}
+    health: 1100
+    speed: 4.2
+    damage: 20
+  - role: 4
+    soloPrefab: {fileID: 2836004475591695743, guid: f432554f564e69242897607d34218939, type: 3}
+    coopPrefab: {fileID: 9000189633685164823, guid: f8c6d27a4b606f94a8e964bf7588b90f, type: 3}
+    health: 200
+    speed: 3.4
+    damage: 14
+  - role: 5
+    soloPrefab: {fileID: 2836004475591695743, guid: 199b908833734dc4fb24557306ab0f27, type: 3}
+    coopPrefab: {fileID: 7059387255315405369, guid: 6625c1e7c9e215542acc0a51e787230f, type: 3}
+    health: 125
+    speed: 3.1
+    damage: 9
+  challenge:
+    coopHealthScale: 1.35
+    waves:
+    - melee: 4
+      ranged: 0
+      chargers: 0
+      bosses: 0
+      defenders: 0
+      supports: 0
+      spawnInterval: 0
+      coopExtraMelee: 0
+      clearHealPercent: 0
+    - melee: 4
+      ranged: 2
+      chargers: 0
+      bosses: 0
+      defenders: 0
+      supports: 0
+      spawnInterval: 0
+      coopExtraMelee: 1
+      clearHealPercent: 0
+    - melee: 4
+      ranged: 2
+      chargers: 1
+      bosses: 0
+      defenders: 0
+      supports: 0
+      spawnInterval: 0
+      coopExtraMelee: 1
+      clearHealPercent: 0
+    - melee: 6
+      ranged: 3
+      chargers: 2
+      bosses: 0
+      defenders: 0
+      supports: 0
+      spawnInterval: 0
+      coopExtraMelee: 1
+      clearHealPercent: 0
+    - melee: 0
+      ranged: 0
+      chargers: 0
+      bosses: 1
+      defenders: 0
+      supports: 0
+      spawnInterval: 0
+      coopExtraMelee: 0
+      clearHealPercent: 0

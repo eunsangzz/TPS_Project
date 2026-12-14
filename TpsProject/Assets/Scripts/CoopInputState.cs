@@ -6,7 +6,7 @@ public struct CoopInputState : INetworkSerializable
     public uint Epoch, Sequence;
     public Vector2 Move;
     public float Yaw, Pitch;
-    public bool Active, Sprint, Aim;
+    public bool Active, Sprint, Aim, Rescue, Dodge;
 
     public bool Valid => Sequence != 0 && CoopControl.ValidView(Yaw, Pitch) &&
         float.IsFinite(Move.x) && float.IsFinite(Move.y) && Mathf.Abs(Move.x) <= 1 && Mathf.Abs(Move.y) <= 1;
@@ -16,6 +16,7 @@ public struct CoopInputState : INetworkSerializable
         serializer.SerializeValue(ref Epoch); serializer.SerializeValue(ref Sequence);
         serializer.SerializeValue(ref Move); serializer.SerializeValue(ref Yaw); serializer.SerializeValue(ref Pitch);
         serializer.SerializeValue(ref Active); serializer.SerializeValue(ref Sprint); serializer.SerializeValue(ref Aim);
+        serializer.SerializeValue(ref Rescue); serializer.SerializeValue(ref Dodge);
     }
 }
 

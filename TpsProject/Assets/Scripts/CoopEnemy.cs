@@ -8,6 +8,8 @@ public class CoopEnemy : NetworkBehaviour
 {
     public readonly NetworkVariable<float> Health = new(100);
     public readonly NetworkVariable<float> MaxHealth = new(100);
+    private readonly NetworkVariable<SpecialEnemyState> specialState = new();
+    private SpecialEnemy special;
     private EnemyAI ai;
     private EnemyHealth health;
     private EnemyCombat combat;
@@ -41,6 +43,8 @@ public class CoopEnemy : NetworkBehaviour
         GetComponent<EnemyTactics>().enabled = IsServer;
         if (IsServer)
         {
+            special = ai.Special;
+            if (special != null) specialState.Value = special.State;
             Health.Value = health.currentHealth;
             MaxHealth.Value = health.maxHealth;
             health.Died += OnDied;
@@ -48,11 +52,22 @@ public class CoopEnemy : NetworkBehaviour
         }
         else
         {
-            health.currentHealth = Health.Value;
-            health.maxHealth = MaxHealth.Value;
-            var bar = gameObject.AddComponent<EnemyHealthBar>();
-            bar.Initialize(health);
+            ApplyReplica();
+            specialState.OnValueChanged += SpecialChanged;
         }
+    }
+
+    private void ApplyReplica()
+    {
+        health.ApplyReplica(Health.Value, MaxHealth.Value);
+        SpecialChanged(default, specialState.Value);
+    }
+
+    private void SpecialChanged(SpecialEnemyState previous, SpecialEnemyState current)
+    {
+        if (current.Role == EncounterRole.Melee || current.Role == EncounterRole.Ranged) return;
+        if (special == null) special = SpecialEnemy.Configure(ai, current.Role, null);
+        special.ApplyReplica(current);
     }
 
     private void FixedUpdate()
@@ -63,7 +78,8 @@ public class CoopEnemy : NetworkBehaviour
     private void Update()
     {
         if (!IsSpawned) return;
-        if (!IsServer) { health.currentHealth = Health.Value; health.maxHealth = MaxHealth.Value; return; }
+        if (!IsServer) { health.ApplyReplica(Health.Value, MaxHealth.Value); return; }
+        if (special != null) specialState.Value = special.State;
         Health.Value = health.currentHealth;
         var match = CoopMatchController.Instance;
         if (health.IsDead || match == null || !match.Fighting) return;
@@ -114,6 +130,14 @@ public class CoopEnemy : NetworkBehaviour
         if (IsSpawned && IsServer) NetworkObject.Despawn();
     }
 
+    // Cosmetic only. Reconstruct on the interpolated model rather than at the server's old world position.
+    [Rpc(SendTo.NotServer, Delivery = RpcDelivery.Unreliable, InvokePermission = RpcInvokePermission.Server)]
+    internal void BossImpactRpc(Vector3 point, Vector3 direction, float damage, bool exposed)
+    {
+        if (special != null && special.Role == EncounterRole.Boss && !health.IsDead)
+            special.PresentBossHit(transform.TransformPoint(point), transform.TransformDirection(direction), damage, exposed);
+    }
+
     private void OnShot(Vector3 origin, Vector3 end) => ShotRpc(origin, end);
 
     [Rpc(SendTo.NotServer)]
@@ -121,13 +145,15 @@ public class CoopEnemy : NetworkBehaviour
     {
         WeaponVFX vfx = GetComponentInChildren<WeaponVFX>();
         if (vfx == null) vfx = gameObject.AddComponent<WeaponVFX>();
-        vfx.PlayMuzzleFlash();
+        vfx.PlayMuzzleFlash(origin, end - origin);
         vfx.PlayTracer(origin, end, combat.tracerColor);
         if (combat.rangedFireClip != null) AudioSource.PlayClipAtPoint(combat.rangedFireClip, origin, combat.rangedFireVolume);
     }
 
     public override void OnNetworkDespawn()
     {
+        specialState.OnValueChanged -= SpecialChanged;
+        if (special != null) special.StopCombat();
         HitHistory.Clear();
         if (health != null) health.Died -= OnDied;
         if (combat != null) combat.ShotVisual -= OnShot;

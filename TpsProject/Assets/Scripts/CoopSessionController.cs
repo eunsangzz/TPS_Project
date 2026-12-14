@@ -17,6 +17,7 @@ public class CoopSessionController : MonoBehaviour
 {
     public static CoopSessionController Instance { get; private set; }
     public NetworkManager Network { get; private set; }
+    public RunMode Mode { get; private set; }
     public bool Busy { get; private set; }
     public bool Started { get; private set; }
     public bool Visible { get; private set; }
@@ -35,13 +36,14 @@ public class CoopSessionController : MonoBehaviour
     private ISession session;
     private bool leaving;
     private bool localTest;
-    private const string RelayTicketPrefix = "TPS_AUTH1:";
+    private const string RelayTicketPrefix = "TPS_AUTH2:";
     private readonly Dictionary<ulong, string> relayAccounts = new();
     private int operation;
     private double loadDeadline;
     private CoopUI ui;
-    private const string ReadyMessage = "TPS.Ready.6";
-    private const string LobbyMessage = "TPS.Lobby.6";
+    internal static readonly string ReadyMessage = "TPS.Ready." + CoopRules.Protocol;
+    private static readonly string LobbyMessage = "TPS.Lobby." + CoopRules.Protocol;
+    private static string ConnectionKey(bool direct) => (direct ? "TPS_DIRECT_" : "TPS_COOP_") + CoopRules.Protocol;
     private readonly HashSet<ulong> approved = new();
     private readonly HashSet<ulong> ready = new();
     private ulong[] matchClients = Array.Empty<ulong>();
@@ -53,6 +55,7 @@ public class CoopSessionController : MonoBehaviour
     public static void Open()
     {
         if (Instance == null) new GameObject("CoopSession").AddComponent<CoopSessionController>();
+        if (!Instance.Listening) Instance.Mode = RunSelection.Selected;
         Instance.Visible = !CoopLaunch.IsServer;
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
@@ -84,11 +87,16 @@ public class CoopSessionController : MonoBehaviour
             ProtocolVersion = Direct || localTest ? CoopRules.Protocol : (ushort)(CoopRules.Protocol + 1),
             TickRate = 30,
             LoadSceneTimeOut = 90,
-            ConnectionData = Encoding.UTF8.GetBytes(Direct ? "TPS_DIRECT_6" : "TPS_COOP_6")
+            ConnectionData = Encoding.UTF8.GetBytes(ConnectionKey(Direct))
         };
         Network.AddNetworkPrefab(assets.playerPrefab);
         Network.AddNetworkPrefab(assets.meleePrefab);
         Network.AddNetworkPrefab(assets.rangedPrefab);
+        var registered = new HashSet<GameObject> { assets.meleePrefab, assets.rangedPrefab };
+        var catalog = EnemySpawnCatalog.Load();
+        if (catalog != null && catalog.Validate() == null)
+            foreach (var entry in catalog.enemies)
+                if (registered.Add(entry.coopPrefab)) Network.AddNetworkPrefab(entry.coopPrefab);
         Network.ConnectionApprovalCallback = Approve;
         Network.OnClientConnectedCallback += OnConnected;
         Network.OnClientDisconnectCallback += OnDisconnected;
@@ -99,6 +107,8 @@ public class CoopSessionController : MonoBehaviour
 
     private void TrackSceneLoads()
     {
+        if (!Direct && !Network.IsServer)
+            Network.CustomMessagingManager.RegisterNamedMessageHandler(LobbyMessage, ReceiveLobby);
         Network.SceneManager.OnSceneEvent -= OnSceneEvent;
         Network.SceneManager.OnSceneEvent += OnSceneEvent;
     }
@@ -129,7 +139,7 @@ public class CoopSessionController : MonoBehaviour
             _ = VerifyRelayMember(request.ClientNetworkId, payload.Substring(RelayTicketPrefix.Length), response);
             return;
         }
-        bool version = Encoding.UTF8.GetString(request.Payload) == (Dedicated ? "TPS_DIRECT_6" : "TPS_COOP_6");
+        bool version = Encoding.UTF8.GetString(request.Payload) == ConnectionKey(Dedicated);
         response.Approved = !Started && !leaving && version &&
             (Dedicated ? approved.Count : Network.ConnectedClients.Count) < CoopRules.MaxPlayers;
         if (response.Approved && Dedicated) approved.Add(request.ClientNetworkId);
@@ -270,6 +280,7 @@ public class CoopSessionController : MonoBehaviour
         { _ = EndSession("A player did not finish loading."); return; }
         var match = FindFirstObjectByType<CoopMatchController>();
         if (match == null) { _ = EndSession("The cooperative map is missing its match controller."); return; }
+        match.Mode.Value = Mode;
         match.SpawnPlayers();
         loadDeadline = 0;
     }
@@ -293,7 +304,11 @@ public class CoopSessionController : MonoBehaviour
             Status = "Connected. Both players must select READY.";
             SendReady(2); // Request a fresh snapshot after NGO scene synchronization.
         }
-        else Status = "Connected. Waiting for the host to start.";
+        else
+        {
+            if (Network.IsServer && client != Network.LocalClientId) BroadcastLobby();
+            Status = "Connected. Waiting for the host to start.";
+        }
     }
     private void OnDisconnected(ulong client)
     {
@@ -483,6 +498,7 @@ public class CoopSessionController : MonoBehaviour
         LobbyCount = ids.Length;
         ReadyCount = ids.Count(id => ready.Contains(id));
         using var writer = new FastBufferWriter(32, Allocator.Temp);
+        writer.WriteValueSafe((byte)Mode);
         writer.WriteValueSafe((byte)ids.Length);
         writer.WriteValueSafe((byte)(Started ? 1 : 0));
         foreach (ulong id in ids)
@@ -495,7 +511,9 @@ public class CoopSessionController : MonoBehaviour
 
     private void ReceiveLobby(ulong sender, FastBufferReader reader)
     {
-        if (!Direct || Dedicated || sender != NetworkManager.ServerClientId || reader.Length - reader.Position < 2 || leaving) return;
+        if (Network.IsServer || sender != NetworkManager.ServerClientId || reader.Length - reader.Position < 3 || leaving) return;
+        reader.ReadValueSafe(out byte mode);
+        if (mode > (byte)RunMode.Mission) return;
         reader.ReadValueSafe(out byte count);
         reader.ReadValueSafe(out byte starting);
         if (count > 2 || starting > 1 || reader.Length - reader.Position != count * 9) return;
@@ -514,6 +532,7 @@ public class CoopSessionController : MonoBehaviour
             text += $"PLAYER {i + 1}{(own ? " (YOU)" : "")}: {(value == 1 ? "READY" : "NOT READY")}\n";
         }
         if (count < 2) text += "PLAYER 2: WAITING";
+        Mode = (RunMode)mode;
         LobbyCount = count; ReadyCount = readyCount; LocalReady = ownReady; LobbyStatus = text;
         if (starting == 1) { Started = true; Status = "Loading the cooperative map..."; }
     }

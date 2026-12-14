@@ -118,7 +118,7 @@ public class ThirdPersonInput : MonoBehaviour
 
     private void Update()
     {
-        if (Time.timeScale <= 0f)
+        if (Time.timeScale <= 0f || WardenArrival.Playing)
         {
             Move = Look = Vector2.zero;
             Lean = 0f;

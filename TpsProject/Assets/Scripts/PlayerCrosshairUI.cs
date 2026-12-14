@@ -65,7 +65,7 @@ public class PlayerCrosshairUI : MonoBehaviour
     {
         if (canvas == null) return;
 
-        canvas.enabled = shooter != null && shooter.isActiveAndEnabled &&
+        canvas.enabled = shooter != null && !WardenArrival.Playing && shooter.isActiveAndEnabled &&
             shooterCamera != null && shooterCamera.isActiveAndEnabled &&
             (health == null || !health.IsDead) && Time.timeScale > 0f &&
             (cameraController == null || (cameraController.isActiveAndEnabled && !cameraController.IsScoped));

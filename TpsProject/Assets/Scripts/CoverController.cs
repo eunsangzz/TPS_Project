@@ -151,7 +151,7 @@ public class CoverController : MonoBehaviour
 
     }
 
-    void ExitCover()
+    public void ExitCover()
     {
         Debug.Log("EXIT COVER");
         InCover = false;

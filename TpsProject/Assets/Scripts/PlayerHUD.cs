@@ -21,6 +21,8 @@ public class PlayerHUD : MonoBehaviour
     [SerializeField] private int pointsPerKill = 100;
 
     private float lastHp = -1f;
+    private float lastShield;
+    private float Shield => playerHealth != null && playerHealth.TryGetComponent<PlayerSkills>(out var skillSet) ? skillSet.Shield : 0;
     private float lastMaxHp = -1f;
     private Canvas healthCanvas;
     private RectTransform healthSafeArea;
@@ -34,7 +36,6 @@ public class PlayerHUD : MonoBehaviour
     private PlayerHealth subscribedHealth;
     private bool lastReload = false;
     private WeaponData.FireMode lastMode;
-    private float nextEnemyScanTime;
     private readonly HashSet<EnemyHealth> trackedEnemies = new HashSet<EnemyHealth>();
 
     private void Awake()
@@ -43,12 +44,14 @@ public class PlayerHUD : MonoBehaviour
 
         BuildHealthUI();
         InitHealthUI();
+        EnemyHealth.Spawned += TrackEnemy;
         TrackEnemies();
         ForceRefresh();
     }
 
     private void OnDestroy()
     {
+        EnemyHealth.Spawned -= TrackEnemy;
         CombatHUDStyle.DestroyCanvas(healthCanvas);
         if (subscribedHealth != null) subscribedHealth.Died -= HandlePlayerDied;
         foreach (EnemyHealth enemy in trackedEnemies)
@@ -200,23 +203,18 @@ public class PlayerHUD : MonoBehaviour
 
         if (healthCanvas != null)
         {
-            healthCanvas.enabled = isActiveAndEnabled && playerHealth != null && !playerHealth.IsDead && Time.timeScale > 0f;
+            healthCanvas.enabled = isActiveAndEnabled && !WardenArrival.Playing && playerHealth != null && !playerHealth.IsDead && Time.timeScale > 0f;
             CombatHUDStyle.ApplySafeArea(healthSafeArea);
         }
 
         bool centralWeaponBar = shooter != null && shooter.GetComponent<PlayerWeaponBarUI>() != null;
+        if (scoreText != null) scoreText.enabled = !WardenArrival.Playing;
         if (ammoText != null) ammoText.gameObject.SetActive(!centralWeaponBar);
         if (modeText != null) modeText.gameObject.SetActive(!centralWeaponBar);
         if (reloadText != null && centralWeaponBar) reloadText.gameObject.SetActive(false);
 
-        if (Time.time >= nextEnemyScanTime)
-        {
-            TrackEnemies();
-            nextEnemyScanTime = Time.time + 0.5f;
-        }
-
         bool hpchanged = playerHealth != null && (!Mathf.Approximately(lastHp, playerHealth.CurrentHealth) ||
-            !Mathf.Approximately(lastMaxHp, playerHealth.MaxHealth));
+            !Mathf.Approximately(lastMaxHp, playerHealth.MaxHealth) || !Mathf.Approximately(lastShield, Shield));
         bool ammoChanged = shooter != null && ((lastMag != shooter.AmmoInMag) || (lastRes != shooter.ReserveAmmo));
         bool reloadChanged = shooter != null && (lastReload != shooter.IsReloading);
         bool modeChanged = shooter != null && (lastMode != shooter.CurrentFireMode);
@@ -228,6 +226,7 @@ public class PlayerHUD : MonoBehaviour
 
         if (playerHealth != null)
         {
+            lastShield = Shield;
             lastHp = playerHealth.CurrentHealth;
             lastMaxHp = playerHealth.MaxHealth;
         }
@@ -264,7 +263,7 @@ public class PlayerHUD : MonoBehaviour
 
         if(healthText != null)
         {
-            healthText.text = $"체력 {Mathf.CeilToInt(playerHealth.CurrentHealth)} / {Mathf.CeilToInt(playerHealth.MaxHealth)}";
+            healthText.text = $"체력 {Mathf.CeilToInt(playerHealth.CurrentHealth)} / {Mathf.CeilToInt(playerHealth.MaxHealth)}" + (Shield > 0 ? $"   +{Shield:0}" : "");
         }
         if (healthFill != null)
             healthFill.color = playerHealth.CurrentHealth <= playerHealth.MaxHealth * 0.25f ? CombatHUDStyle.Danger : CombatHUDStyle.Accent;
@@ -311,14 +310,13 @@ public class PlayerHUD : MonoBehaviour
 
     private void TrackEnemies()
     {
-        EnemyHealth[] enemies = FindObjectsByType<EnemyHealth>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-        foreach (EnemyHealth enemy in enemies)
-        {
-            if (enemy == null || trackedEnemies.Contains(enemy) || enemy.IsDead) continue;
+        foreach (var enemy in FindObjectsByType<EnemyHealth>()) TrackEnemy(enemy);
+    }
 
-            enemy.Died += HandleEnemyDied;
-            trackedEnemies.Add(enemy);
-        }
+    private void TrackEnemy(EnemyHealth enemy)
+    {
+        if (enemy == null || enemy.IsDead || !trackedEnemies.Add(enemy)) return;
+        enemy.Died += HandleEnemyDied;
     }
 
     private void HandleEnemyDied(EnemyHealth enemy)
@@ -331,6 +329,18 @@ public class PlayerHUD : MonoBehaviour
         score = (int)System.Math.Min(int.MaxValue, (long)score + Mathf.Max(0, pointsPerKill));
         QueueCurrentScore();
         UpdateScore();
+    }
+
+    public void EndEncounter(bool victory, string reason, float elapsed)
+    {
+        if (runEnded) return;
+        runEnded = true;
+        QueueCurrentScore();
+        if (playerHealth != null && playerHealth.TryGetComponent<PlayerWeaponBarUI>(out var bar)) bar.enabled = false;
+        var skills = playerHealth != null ? playerHealth.GetComponent<PlayerSkills>() : null;
+        string summary = skills != null ? skills.ActiveSummary() : "";
+        new GameObject("RunResultUI").AddComponent<RunResultUI>().ShowEncounter(score, reason,
+            $"{Mathf.FloorToInt(elapsed / 60):00}:{(int)elapsed % 60:00}    KILLS {score / Mathf.Max(1, pointsPerKill)}", summary);
     }
 
     private void HandlePlayerDied()

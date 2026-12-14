@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.AI;
+using Unity.Profiling;
 using System.Collections.Generic;
 
 public enum EnemyType { Melee, Ranged }
@@ -21,6 +22,19 @@ public class EnemyAI : MonoBehaviour
     private const string MeleeAttackStateName = "Attack";
     private const int SurroundSlotsPerRing = 6;
     private static readonly List<EnemyAI> ActiveEnemies = new List<EnemyAI>();
+    private static readonly ProfilerMarker TickMarker = new("TPS.Enemy.Tick");
+    private static readonly ProfilerMarker RepathMarker = new("TPS.Enemy.Repath");
+    internal static IReadOnlyList<EnemyAI> Active => ActiveEnemies;
+    internal EnemyPerception Perception => perception;
+    internal SpecialEnemy Special { get; set; }
+    internal EnemyTimedEffects TimedEffects { get; set; }
+    private float MovementScale => TimedEffects != null ? TimedEffects.MovementScale : 1f;
+    private bool interrupted;
+    private RaycastHit[] threatHits;
+    private NavMeshPath patrolPath;
+    private Transform visionTarget;
+    private float nextVisionTime;
+    private int scanSlot;
     private static readonly Color MeleeBladeColor = new Color(0.1f, 0.9f, 1f, 1f);
     private static readonly Color MeleeWarningColor = new Color(1f, 0.16f, 0.04f, 1f);
     private enum State
@@ -172,6 +186,8 @@ public class EnemyAI : MonoBehaviour
     private void OnEnable()
     {
         if (!ActiveEnemies.Contains(this)) ActiveEnemies.Add(this);
+        scanSlot = ActiveEnemies.Count % 5;
+        visionTarget = null;
         ThirdPersonShooter.ShotFired += HandlePlayerGunshot;
     }
 
@@ -209,6 +225,7 @@ public class EnemyAI : MonoBehaviour
 
     private void OnDisable()
     {
+        if (Special != null) Special.StopCombat();
         meleeSurroundSlot = -1;
         ActiveEnemies.Remove(this);
         ThirdPersonShooter.ShotFired -= HandlePlayerGunshot;
@@ -217,7 +234,9 @@ public class EnemyAI : MonoBehaviour
         if (animator != null) animator.speed = 1f;
     }
 
-    private void LateUpdate()
+    private void LateUpdate() => FollowBlade();
+
+    internal void FollowBlade()
     {
         if (enemyType != EnemyType.Melee || meleeWeaponRoot == null || meleeWeaponHand == null) return;
 
@@ -237,14 +256,17 @@ public class EnemyAI : MonoBehaviour
 
         SetupSharedReferences();
         ApplyTypeState();
+        if (Special != null && Special.Role == EncounterRole.Boss) return;
         ResolvePatrolAreas();
         PickNewPatrolTarget(true);
     }
 
     private void Update()
     {
+        using var sample = TickMarker.Auto();
         if (health != null && health.IsDead)
         {
+            CanCurrentlySeePlayer = false;
             if (animator != null) animator.speed = 1f;
             return;
         }
@@ -259,6 +281,24 @@ public class EnemyAI : MonoBehaviour
             }
         }
 
+        if (TimedEffects != null && TimedEffects.Staggered && (Special == null || !Special.Busy))
+        {
+            if (isDodging) FinishDodge();
+            combat.CancelPendingAttack();
+            if (agent.enabled && agent.isOnNavMesh) agent.isStopped = true;
+            interrupted = true;
+            UpdateAnimator(false);
+            return;
+        }
+        if (interrupted)
+        {
+            if (agent.enabled && agent.isOnNavMesh) agent.isStopped = false;
+            interrupted = false;
+            nextRepathTime = 0f;
+        }
+        if (TimedEffects != null && !isDodging && (enemyType == EnemyType.Ranged || state != State.Chase))
+            agent.speed = (enemyType == EnemyType.Melee ? meleeMoveSpeed : rangedMoveSpeed) * MovementScale;
+
         if (isDodging)
         {
             UpdateDodge();
@@ -268,7 +308,7 @@ public class EnemyAI : MonoBehaviour
             return;
         }
 
-        if (TryStartDodgeFromPlayerThreat())
+        if (Special == null && TryStartDodgeFromPlayerThreat())
         {
             UpdateDodge();
             UpdateAnimator(false);
@@ -277,11 +317,23 @@ public class EnemyAI : MonoBehaviour
             return;
         }
 
-        bool canSee = player != null && perception.CanSeePlayer(enemyType == EnemyType.Ranged);
+        bool canSee = player != null && CheckVision();
         CanCurrentlySeePlayer = canSee;
+        if (canSee) lastSeenTime = Time.time;
+        if (player != null && Special != null && Special.Role == EncounterRole.Boss && state == State.Patrol)
+        {
+            // The arena boss pursues via NavMesh even after the player breaks sight.
+            // Special attacks still require a clear view before locking direction.
+            lastSeenTime = Time.time;
+            ChangeState(State.Chase);
+        }
+        if (Special != null && Special.Tick(canSee))
+        {
+            UpdateAnimator(false);
+            return;
+        }
         if (canSee)
         {
-            lastSeenTime = Time.time;
             hasHeardGunshot = false;
             if (state == State.Investigate) ChangeState(State.Chase);
         }
@@ -331,6 +383,18 @@ public class EnemyAI : MonoBehaviour
 
         UpdateAnimator(canSee);
         KeepUpright();
+    }
+
+    private bool CheckVision()
+    {
+        // Keep close combat, special attacks and target changes frame-accurate.
+        bool distant = Special == null && ActiveEnemies.Count > 8 &&
+            (player.position - transform.position).sqrMagnitude > 18f * 18f;
+        if (distant && visionTarget == player && Time.time < nextVisionTime)
+            return CanCurrentlySeePlayer;
+        visionTarget = player;
+        nextVisionTime = distant ? Time.time + 0.08f + scanSlot * 0.015f : 0f;
+        return perception.CanSeePlayer(enemyType == EnemyType.Ranged);
     }
 
     private void SetupSharedReferences()
@@ -386,6 +450,7 @@ public class EnemyAI : MonoBehaviour
 
     private void HandlePlayerGunshot(ThirdPersonShooter shooter, Vector3 position)
     {
+        if (Special != null && (Special.Busy || Special.Role == EncounterRole.Boss)) return;
         if (!isActiveAndEnabled || Time.timeScale <= 0f || shooter == null || (health != null && health.IsDead)) return;
         if (agent == null || !agent.enabled || !agent.isOnNavMesh || gunshotHearingRange <= 0f) return;
         if (player != null && player != shooter.transform) return;
@@ -517,14 +582,9 @@ public class EnemyAI : MonoBehaviour
     private bool HasClearThreatLine(Vector3 origin)
     {
         Vector3 offset = transform.position + Vector3.up * 1.2f - origin;
-        foreach (RaycastHit hit in Physics.RaycastAll(origin, offset.normalized, offset.magnitude,
-            perception != null ? perception.obstacleMask.value : ~0, QueryTriggerInteraction.Ignore))
-        {
-            if (hit.transform == transform || hit.transform.IsChildOf(transform) ||
-                hit.transform == player || hit.transform.IsChildOf(player)) continue;
-            return false;
-        }
-        return true;
+        return !EnemyPerception.TryNearestHit(new Ray(origin, offset), offset.magnitude,
+            perception != null ? perception.obstacleMask.value : ~0, QueryTriggerInteraction.Ignore,
+            transform, ref threatHits, out _, player);
     }
 
     private bool StartDodge()
@@ -626,7 +686,7 @@ public class EnemyAI : MonoBehaviour
             new Color(0.28f, 0.34f, 0.4f, 1f), Color.black);
     }
 
-    private static Renderer CreateWeaponPart(string partName, Transform parent, Vector3 localPosition, Vector3 localScale,
+    internal static Renderer CreateWeaponPart(string partName, Transform parent, Vector3 localPosition, Vector3 localScale,
         Color color, Color emission)
     {
         GameObject part = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -748,6 +808,7 @@ public class EnemyAI : MonoBehaviour
 
         if (Time.time >= nextRepathTime)
         {
+            using var sample = RepathMarker.Auto();
             nextRepathTime = Time.time + repathInterval;
             agent.isStopped = false;
             agent.SetDestination(enemyType == EnemyType.Melee ? GetMeleeSurroundDestination() : player.position);
@@ -803,6 +864,7 @@ public class EnemyAI : MonoBehaviour
 
     private void TryPerformAttack()
     {
+        if (Special != null && Special.Role == EncounterRole.Boss) return;
         if (combat.CanAttackNow())
         {
             combat.MarkAttackUsed();
@@ -1013,6 +1075,7 @@ public class EnemyAI : MonoBehaviour
 
     private void HandleDamaged(EnemyHealth damagedEnemy, Vector3 hitPoint, Vector3 hitDirection)
     {
+        if (Special != null && Special.Busy) return;
         if (health != damagedEnemy) return;
         if (!isActiveAndEnabled || agent == null || !agent.enabled || !agent.isOnNavMesh) return;
 
@@ -1213,8 +1276,8 @@ public class EnemyAI : MonoBehaviour
     {
         if (agent == null || !agent.enabled || !agent.isOnNavMesh) return false;
 
-        NavMeshPath path = new NavMeshPath();
-        return agent.CalculatePath(destination, path) && path.status == NavMeshPathStatus.PathComplete;
+        patrolPath ??= new NavMeshPath();
+        return agent.CalculatePath(destination, patrolPath) && patrolPath.status == NavMeshPathStatus.PathComplete;
     }
 
     private void FaceTarget(Vector3 targetPos)
@@ -1261,7 +1324,8 @@ public class EnemyAI : MonoBehaviour
             ? Mathf.Max(1f, meleeAttackAnimationSpeed)
             : 1f;
         float maxSpeed = Mathf.Max(enemyType == EnemyType.Melee && !isDodging ? meleeMoveSpeed : agent.speed, 0.01f);
-        float speed01 = agent.isStopped ? 0f : Mathf.Clamp01(agent.velocity.magnitude / maxSpeed);
+        float speed01 = Special != null && Special.Dashing ? 1f :
+            agent.isStopped ? 0f : Mathf.Clamp01(agent.velocity.magnitude / maxSpeed);
         bool isMoving = speed01 > 0.05f;
         bool isAiming = enemyType == EnemyType.Ranged && (canSee || state == State.Attack || state == State.PeekShoot);
 
@@ -1336,7 +1400,7 @@ public class EnemyAI : MonoBehaviour
         footstepAudioSource.PlayOneShot(footstepClip, footstepVolume);
     }
 
-    private void TriggerAttackAnimation()
+    internal void TriggerAttackAnimation()
     {
         if (animator == null) return;
 
@@ -1391,7 +1455,7 @@ public class EnemyAI : MonoBehaviour
         Transform body = modelRoot != null ? modelRoot : transform;
         Quaternion heading = Quaternion.LookRotation(direction, Vector3.up);
         float angle = Vector3.Angle(Vector3.ProjectOnPlane(body.forward, Vector3.up), direction);
-        agent.speed = meleeMoveSpeed * Mathf.InverseLerp(90f, 30f, angle);
+        agent.speed = meleeMoveSpeed * MovementScale * Mathf.InverseLerp(90f, 30f, angle);
         body.rotation = Quaternion.RotateTowards(body.rotation, heading, meleeChaseTurnSpeed * deltaTime);
         smoothDir = body.forward;
     }

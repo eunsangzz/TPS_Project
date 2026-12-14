@@ -2,9 +2,10 @@ using System;
 using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 [DefaultExecutionOrder(100)] // Sample the camera after its LateUpdate.
-public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
+public partial class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
 {
     public WeaponData rifle;
     public int stageReserveAmmo = 90;
@@ -14,12 +15,30 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
     public CombatStatsSnapshot CombatStats => Stats.Value;
     public CoopPlayerSkills Skills { get; private set; }
     public WeaponData.Stats RifleStats => rifle.GetStats(Skills != null ? Skills.Level(PlayerSkill.RifleUpgrade) : 0);
-    public void CreditKill() { if (IsServer && IsSpawned) { var value = Stats.Value; value.Kills++; Stats.Value = value; } }
+    public void CreditKill()
+    {
+        if (!IsServer || !IsSpawned) return;
+        var value = Stats.Value;
+        value.Kills++;
+        Stats.Value = value;
+        Skills?.OnKill();
+    }
     public void CreditAssist() { if (IsServer && IsSpawned) { var value = Stats.Value; value.Assists++; Stats.Value = value; } }
+    public void CreditBossDamage(float amount)
+    {
+        if (!IsServer || !IsSpawned || !float.IsFinite(amount) || amount <= 0) return;
+        var stats = Stats.Value;
+        stats.BossDamage += amount;
+        Stats.Value = stats;
+    }
     public readonly NetworkVariable<int> Ammo = new();
     public readonly NetworkVariable<int> Reserve = new();
     public readonly NetworkVariable<bool> Reloading = new();
     public readonly NetworkVariable<bool> Aiming = new(false);
+    public readonly NetworkVariable<bool> Dodging = new();
+    public readonly NetworkVariable<double> DownDeadline = new();
+    public readonly NetworkVariable<double> RescueDeadline = new();
+    public readonly NetworkVariable<CoopPing> Ping = new();
     public readonly NetworkVariable<float> MoveSpeed = new(0);
     public readonly NetworkVariable<uint> ControlEpoch = new(1);
     public static CoopPlayer Local { get; private set; }
@@ -27,7 +46,8 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
     public int DisplayAmmo => Mathf.Max(0, Ammo.Value - pendingShots.Count);
     public float LastHitTime { get; private set; } = -100;
     public bool CanAct => IsSpawned && Health.Value > 0 && CoopMatchController.Instance != null && CoopMatchController.Instance.Fighting;
-    public bool DisplayAiming => IsOwner ? LocalActive && input.AimHeld : Aiming.Value;
+    public bool DisplayAiming => IsOwner ? LocalActive && !HandsBusy && input.AimHeld : Aiming.Value;
+    public bool HandsBusy => Dodging.Value || prediction?.Dodging == true || RescueDeadline.Value > 0;
     public Vector3 PresentationPosition => prediction != null ? prediction.PresentationPosition : transform.position;
     public Vector3 PredictedPosition => prediction != null ? prediction.Position : transform.position;
     private bool LocalActive => CanAct && focused && Cursor.lockState == CursorLockMode.Locked && (View == null || !View.MenuOpen);
@@ -52,6 +72,8 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
     private uint lastRequest;
     private uint lastVisual;
     private bool deadAnimation;
+    private bool dodgeRequested;
+    private DodgeRollAnimation roll;
     private readonly HashSet<uint> pendingShots = new();
     private readonly HashSet<int> animatorParameters = new();
     private CoopInputState serverInput;
@@ -71,6 +93,8 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
     public bool TestSuspendInput { get; set; }
     public double TestControlStepTime { get; private set; }
     public int TestPendingInputs => prediction?.Pending ?? 0;
+    public int Corrections => prediction?.Corrections ?? 0;
+    public float LastCorrection => prediction?.LastCorrection ?? 0;
     public uint TestAcknowledged => prediction?.Acknowledged ?? 0;
     public bool TestPredictionFresh => prediction?.Fresh ?? true;
     public double TestNetworkDelay { get; set; }
@@ -109,6 +133,7 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
         controller.enabled = IsServer;
         motor = CoopMovement.At(transform);
         ControlEpoch.OnValueChanged += OnControlEpoch;
+        if (IsClient) Dodging.OnValueChanged += OnDodgeChanged;
         CoopMatchController.Instance.Register(this);
         if (IsServer) { Ammo.Value = RifleStats.MagazineSize; Reserve.Value = stageReserveAmmo; }
         gunAudio = gameObject.AddComponent<AudioSource>();
@@ -134,6 +159,8 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
     {
         if (!IsSpawned) return;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
+        if (IsOwner && focused && Keyboard.current?.f4Key.wasPressedThisFrame == true)
+            SetPositionDebug(!positionDebug);
         for (int i = 0; i < testInputPackets.Count;)
             if (testInputPackets[i].due <= Time.realtimeSinceStartupAsDouble)
             { InputRpc(testInputPackets[i].batch); testInputPackets.RemoveAt(i); } else i++;
@@ -191,13 +218,17 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
             FlushInputs();
         }
         previousActive = active;
+        if (active && Mouse.current != null && Mouse.current.middleButton.wasPressedThisFrame)
+            PingRpc(ControlEpoch.Value, View.Yaw, View.Pitch, DisplayAiming);
+        if (active && input.DodgePressed) dodgeRequested = true;
+        if (HandsBusy || dodgeRequested) return;
         if (active && input.ReloadPressed) ReloadRpc(ControlEpoch.Value);
         if (active && input.FireHeld && !Reloading.Value && DisplayAmmo > 0 && pendingShots.Count < 64 && Time.unscaledTimeAsDouble >= nextLocalShot)
         {
             nextLocalShot = Time.unscaledTimeAsDouble + 1 / Mathf.Max(0.01f, RifleStats.FireRate);
             uint shot = ++sequence;
             pendingShots.Add(shot);
-            PlayMuzzle();
+            PlayMuzzle(View.Camera.transform.forward);
             FireRpc(new CoopShotRequest { Epoch = ControlEpoch.Value, Sequence = shot,
                 InputSequence = inputSequence, ViewTime = CoopLagCompensation.ViewTime(NetworkManager),
                 Yaw = Mathf.DeltaAngle(0, View.Yaw), Pitch = View.Pitch, Aim = input.AimHeld });
@@ -209,7 +240,10 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
         bool active = LocalActive && (prediction == null || prediction.Fresh);
         var command = new CoopInputState { Move = active ? input.Move : Vector2.zero,
             Yaw = Mathf.DeltaAngle(0, View.Yaw), Pitch = View.Pitch, Active = active,
+            Rescue = active && Keyboard.current != null && Keyboard.current.eKey.isPressed,
+            Dodge = active && dodgeRequested,
             Sprint = active && input.SprintHeld, Aim = active && input.AimHeld };
+        dodgeRequested = false;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
         if (TestSuspendInput) return;
         if (TestInput.HasValue) command = TestInput.Value;
@@ -310,7 +344,12 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
         Aiming.Value = active && (hasQueuedShot ? queuedShot.Aim : serverInput.Aim);
         var movement = serverInput;
         movement.Aim = Aiming.Value;
-        MoveSpeed.Value = CoopMovement.Simulate(controller, ref motor, movement, Health.Value > 0, active);
+        MoveSpeed.Value = CoopMovement.Simulate(controller, ref motor, movement, Health.Value > 0, active, Skills.MovementScale);
+        serverInput.Dodge = false; // One edge, even if the queue runs dry.
+        Dodging.Value = motor.Dodging;
+        if (motor.Dodging) Aiming.Value = Reloading.Value = false;
+        UpdateSupport(active, NetworkManager.ServerTime.Time);
+        if (RescueDeadline.Value > 0) Aiming.Value = false;
     }
 
     [Rpc(SendTo.Owner, Delivery = RpcDelivery.Unreliable, InvokePermission = RpcInvokePermission.Server)]
@@ -337,7 +376,8 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
             return;
         }
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-        TestLastSnapshot = snapshot;
+        if (TestLastSnapshot.Epoch != snapshot.Epoch || CoopControl.Newer(snapshot.Tick, TestLastSnapshot.Tick))
+            TestLastSnapshot = snapshot;
 #endif
         prediction.Reconcile(snapshot);
     }
@@ -355,7 +395,7 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
         if (!valid) TestShotRejection = $"validation epoch={request.Epoch}/{ControlEpoch.Value}, seq={request.Sequence}/{lastRequest}, age={now - request.ViewTime:F3}, rtt={rtt:F3}";
 #endif
         if (valid) lastRequest = request.Sequence;
-        if (!valid || hasQueuedShot || !CanAct || Reloading.Value || Ammo.Value <= 0 || NetworkManager.ServerTime.Time < nextServerShot)
+        if (!valid || hasQueuedShot || !CanAct || HandsBusy || Reloading.Value || Ammo.Value <= 0 || NetworkManager.ServerTime.Time < nextServerShot)
         {
             AcknowledgeRpc(request.Epoch, request.Sequence);
             return;
@@ -369,7 +409,7 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
 
     private void ExecuteShot(CoopShotRequest request)
     {
-        if (request.Epoch != ControlEpoch.Value || !CanAct || Reloading.Value || Ammo.Value <= 0 || NetworkManager.ServerTime.Time < nextServerShot)
+        if (request.Epoch != ControlEpoch.Value || !CanAct || HandsBusy || Reloading.Value || Ammo.Value <= 0 || NetworkManager.ServerTime.Time < nextServerShot)
         { AcknowledgeRpc(request.Epoch, request.Sequence); return; }
         double now = NetworkManager.ServerTime.Time;
         var pose = new CoopShotOriginHistory.Pose { Time = now, Position = transform.position, Rotation = transform.rotation, Muzzle = vfx.MuzzlePosition };
@@ -438,7 +478,7 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
         var hits = CoopLagCompensation.Raycast(origin, direction, range, rifle.hitMask, shotQueryTime);
         var targets = new HashSet<EnemyHealth>();
         bool damaged = false;
-        int limit = Skills != null && Skills.Piercing ? 2 : 1;
+        int limit = Skills != null ? Skills.RifleTargetLimit : 1;
         foreach (var hit in hits)
         {
             var enemy = hit.Enemy;
@@ -446,12 +486,16 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
             lastHit = hit;
             end = hit.Point;
             if (enemy == null) break;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            if (reportDebugHits && targets.Count == 1) ReportDebugHit(enemy);
+#endif
             float before = enemy.currentHealth;
             enemy.TakeDamage(damage * (targets.Count > 1 ? 0.5f : 1), hit.Point, direction, this);
             damaged |= enemy.currentHealth < before;
+            if (enemy.currentHealth < before && !enemy.IsDead) Skills?.ApplyHitEffects(enemy);
             if (targets.Count >= limit) break;
         }
-        if (damaged && Skills != null) Heal(Skills.HitHealing);
+        if (damaged) Skills?.OnAttackHit();
         return end;
     }
 
@@ -468,20 +512,20 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
         }
         if (shot <= lastVisual) return;
         lastVisual = shot;
-        if (!IsOwner) PlayMuzzle();
-        vfx.PlayTracerFromMuzzle(origin, end);
+        if (!IsOwner) PlayMuzzle(end - origin);
+        vfx.PlayTracerFromMuzzle(vfx.VisualOrigin(origin), end);
     }
 
-    private void PlayMuzzle()
+    private void PlayMuzzle(Vector3 direction)
     {
-        vfx.PlayMuzzleFlash();
+        vfx.PlayMuzzleFlash(vfx.MuzzlePosition, direction);
         if (rifle.fireClip != null) gunAudio.PlayOneShot(rifle.fireClip, 0.65f);
     }
 
     [Rpc(SendTo.Server, RequireOwnership = true)]
     private void ReloadRpc(uint epoch)
     {
-        if (epoch != ControlEpoch.Value || !CanAct || Reloading.Value || Ammo.Value >= RifleStats.MagazineSize || Reserve.Value <= 0) return;
+        if (epoch != ControlEpoch.Value || !CanAct || HandsBusy || Reloading.Value || Ammo.Value >= RifleStats.MagazineSize || Reserve.Value <= 0) return;
         Reloading.Value = true;
         reloadEnd = NetworkManager.ServerTime.Time + RifleStats.ReloadTime;
         ReloadSoundRpc();
@@ -492,14 +536,23 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
 
     public void TakeDamage(float amount, Vector3 point, Vector3 direction)
     {
-        if (!IsServer || !CanAct || !float.IsFinite(amount) || amount <= 0 || NetworkManager.ServerTime.Time < invulnerableUntil) return;
+        if (!IsServer || !CanAct || motor.AvoidsDamage || !float.IsFinite(amount) || amount <= 0 || NetworkManager.ServerTime.Time < invulnerableUntil) return;
+        if (RescueDeadline.Value > 0)
+        {
+            RescueDeadline.Value = 0;
+            waitForRescueRelease = true;
+        }
+        if (Skills != null) amount = Skills.AbsorbDamage(amount);
+        if (amount <= 0) return;
         Health.Value = Mathf.Max(0, Health.Value - amount);
         HitRpc();
         if (Health.Value <= 0)
         {
+            Skills?.ClearEffects();
             Reloading.Value = false;
             ResetControl();
-            var stats = Stats.Value; stats.Deaths++; Stats.Value = stats;
+            DownDeadline.Value = NetworkManager.ServerTime.Time + DownDuration;
+            var stats = Stats.Value; stats.Downs++; Stats.Value = stats;
         }
     }
 
@@ -517,6 +570,7 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
     public void CancelCombatForReward()
     {
         if (!IsServer) return;
+        FinishDown();
         Reloading.Value = false;
         ResetControl();
     }
@@ -524,14 +578,16 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
     [Rpc(SendTo.Owner)]
     private void HitRpc() { LastHitTime = Time.unscaledTime; }
 
-    public void BeginWave(Vector3 position, float invulnerability)
+    public void BeginWave(Vector3 position, float invulnerability, bool relocate = false)
     {
         if (!IsServer) return;
         bool revive = Health.Value <= 0;
-        if (revive)
+        FinishDown();
+        if (revive) Health.Value = MaxHealth.Value;
+        if (revive || relocate)
         {
-            Health.Value = MaxHealth.Value;
             controller.enabled = false;
+            if (relocate) transform.rotation = Quaternion.identity;
             transform.position = position;
             GetComponent<CoopOwnerTransform>().Teleport(position, transform.rotation, transform.localScale);
             controller.enabled = true;
@@ -547,14 +603,16 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
     private void OnControlEpoch(uint previous, uint current)
     {
         if (!IsOwner) return;
+        dodgeRequested = false;
         pendingShots.Clear();
         inputSequence = sequence = 0;
         nextInputTime = nextLocalShot = 0;
         outgoingInputs.Clear();
         prediction?.Reset(current);
-        if (futureSnapshot.HasValue && futureSnapshot.Value.Epoch == current) prediction?.Reconcile(futureSnapshot.Value);
+        if (futureSnapshot.HasValue && futureSnapshot.Value.Epoch == current) AcceptSnapshot(futureSnapshot.Value);
         futureSnapshot = null;
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
+        debugHitUntil = 0;
         testInputPackets.Clear(); testSnapshots.Clear();
 #endif
         input.SuppressCombatInput();
@@ -562,6 +620,10 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
 
     private void ResetControl()
     {
+        Dodging.Value = false;
+        RescueDeadline.Value = 0;
+        waitForRescueRelease = false;
+        Ping.Value = default;
         ControlEpoch.Value++;
         serverInput = default;
         serverInputs.Clear(); streamStarted = false; streamStartedAt = double.NegativeInfinity;
@@ -615,6 +677,19 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
     }
 #endif
 
+    private void OnDodgeChanged(bool previous, bool current)
+    {
+        if (!current) { roll?.Cancel(); return; }
+        if (animator == null) return;
+        if (roll == null)
+        {
+            roll = animator.GetComponent<DodgeRollAnimation>();
+            if (roll == null) roll = animator.gameObject.AddComponent<DodgeRollAnimation>();
+            roll.Initialize(animator);
+        }
+        roll.Play(CoopMovement.RollTicks * CoopMovement.Step);
+    }
+
     private void Animate()
     {
         if (animator == null) return;
@@ -639,7 +714,14 @@ public class CoopPlayer : NetworkBehaviour, IDamageable, ICombatStatsOwner
 
     public override void OnNetworkDespawn()
     {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        reportDebugHits = positionDebug = false;
+        debugHitUntil = 0;
+        TestLastSnapshot = default;
+#endif
         ControlEpoch.OnValueChanged -= OnControlEpoch;
+        Dodging.OnValueChanged -= OnDodgeChanged;
+        if (roll != null) roll.Cancel();
         prediction?.Dispose(); prediction = null;
         if (CoopMatchController.Instance != null) CoopMatchController.Instance.Unregister(this);
         input.enabled = false;

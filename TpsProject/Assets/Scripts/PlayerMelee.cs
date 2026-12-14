@@ -12,6 +12,7 @@ public class PlayerMelee : MonoBehaviour
     [SerializeField, Min(0f)] private float windup = PlayerMeleeAnimation.ImpactTime;
     [SerializeField] private LayerMask hitMask = ~0;
     private PlayerLoadout loadout;
+    private PlayerDodge dodge;
     private Camera view;
     private Transform weapon;
     private Material gripMaterial;
@@ -92,10 +93,18 @@ public class PlayerMelee : MonoBehaviour
     {
         Vector3 origin = transform.position + Vector3.up;
         hitEnemies.Clear();
-        bool damagedEnemy = false;
         float reach = skills != null ? skills.MeleeReachMultiplier : 1f;
-        float attackArc = Mathf.Min(180f, arc * reach);
-        foreach (Collider collider in Physics.OverlapSphere(origin, range * reach, hitMask, QueryTriggerInteraction.Ignore))
+        float amount = damage * (skills != null ? skills.MeleeDamageMultiplier : 1f);
+        if (!DamageArc(origin, range * reach, Mathf.Min(180f, arc * reach), amount)) return;
+        if (skills != null && skills.HasShockwave)
+            DamageArc(origin, range * reach + SkillGrowth.ShockwaveExtension, 180f, amount * SkillGrowth.ShockwaveDamage);
+        skills?.OnAttackHit();
+    }
+
+    private bool DamageArc(Vector3 origin, float radius, float attackArc, float amount)
+    {
+        bool damagedEnemy = false;
+        foreach (Collider collider in Physics.OverlapSphere(origin, radius, hitMask, QueryTriggerInteraction.Ignore))
         {
             EnemyHealth enemy = collider.GetComponentInParent<EnemyHealth>();
             if (enemy == null || enemy.IsDead || hitEnemies.Contains(enemy)) continue;
@@ -106,16 +115,17 @@ public class PlayerMelee : MonoBehaviour
             if (IsBlocked(origin, point, enemy)) continue;
             hitEnemies.Add(enemy);
             float healthBefore = enemy.currentHealth;
-            float amount = damage * (skills != null ? skills.MeleeDamageMultiplier : 1f);
             enemy.TakeDamage(amount, point, attackDirection, GetComponent<SoloCombatStats>());
             if (enemy.currentHealth < healthBefore)
             {
                 damagedEnemy = true;
-                feedback?.ShowDamage(amount, point);
+                if (skills != null && skills.Level(PlayerSkill.HeavyStrike) > 0)
+                    EnemyTimedEffects.Apply(enemy, GetComponent<SoloCombatStats>(), false, false, true);
+                feedback?.ShowDamage(enemy.LastDamageAmount, point);
             }
             if (enemy.IsDead && skills != null) skills.OnMeleeKill();
         }
-        if (damagedEnemy) skills?.OnAttackHit();
+        return damagedEnemy;
     }
 
     private bool IsBlocked(Vector3 origin, Vector3 point, EnemyHealth target)
@@ -155,6 +165,17 @@ public class PlayerMelee : MonoBehaviour
         if (bodyAnimation != null && bodyAnimation.Available)
         {
             weapon.localRotation = gripRotation;
+            // Keep the baton alongside the rolling body instead of swinging it through the ground.
+            // The motor can install PlayerDodge after loadout initialization.
+            if (dodge == null) dodge = GetComponent<PlayerDodge>();
+            if (dodge != null && dodge.IsDodging)
+            {
+                float t = dodge.NormalizedTime;
+                float fold = Mathf.SmoothStep(0, 1, Mathf.Min(t, 1 - t) / 0.24f);
+                Vector3 along = (transform.forward + 0.35f * transform.right).normalized;
+                var turn = Quaternion.FromToRotation(weapon.up, along);
+                weapon.rotation = Quaternion.Slerp(Quaternion.identity, turn, fold) * weapon.rotation;
+            }
             return;
         }
         float elapsed = Time.time - attackStartTime;

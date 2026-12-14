@@ -23,17 +23,39 @@ public class WeaponVFX : MonoBehaviour
     [SerializeField] private float bulletHoleOffset = 0.002f;
     [SerializeField] private bool parentToHitObject = true;
 
+    // The authoring marker stays fixed for gameplay. The rendered rifle is skinned.
+    private Transform flashBone;
+    private bool resolvedSocket;
+    private static readonly Vector3 RifleTip = new(-86, -90, 2);
+
     private float tracerEndTime;
     private float activeTracerLife;
     private Color activeTracerColor;
     private readonly List<LineRenderer> burstTracers = new List<LineRenderer>();
+    private GameObject checkedHitPrefab;
+    private bool canPoolHit;
 
     public Vector3 MuzzlePosition => muzzle != null ? muzzle.position :
         transform.position + Vector3.up * 1.2f + transform.forward * 0.5f;
 
-    public void PlayMuzzleFlash()
+    public Vector3 VisualOrigin(Vector3 fallback)
     {
+        if (!resolvedSocket)
+        {
+            resolvedSocket = true;
+            if (muzzle != null && muzzle.parent != null && muzzle.parent.name == "AssaultRifle" &&
+                muzzle.parent.TryGetComponent<SkinnedMeshRenderer>(out var skin))
+                foreach (var bone in skin.bones)
+                    if (bone != null && bone.name == "ArmPosition_Right") { flashBone = bone; break; }
+        }
+        return flashBone != null ? flashBone.TransformPoint(RifleTip) : fallback;
+    }
+
+    public void PlayMuzzleFlash(Vector3 origin, Vector3 direction)
+    {
+        if (CoopLaunch.IsServer || !Application.isPlaying) return;
         if (muzzleFlash != null) muzzleFlash.Play();
+        else CombatParticles.Get().Shot(VisualOrigin(origin), direction);
     }
 
     public void PlayTracer(Vector3 hitPoint)
@@ -173,7 +195,20 @@ public class WeaponVFX : MonoBehaviour
     {
         if (hitEffectPrefab == null) return;
 
-        var fx = Instantiate(hitEffectPrefab, hit.point, Quaternion.LookRotation(hit.normal));
+        if (checkedHitPrefab != hitEffectPrefab)
+        {
+            checkedHitPrefab = hitEffectPrefab;
+            canPoolHit = TimedMeshPool.Supports(hitEffectPrefab);
+        }
+
+        Quaternion rotation = Quaternion.LookRotation(hit.normal);
+        if (canPoolHit && hitEffectLife > 0f)
+        {
+            TimedMeshPool.Show(hitEffectPrefab, hit.point, rotation, hitEffectLife);
+            return;
+        }
+
+        var fx = Instantiate(hitEffectPrefab, hit.point, rotation);
         Destroy(fx, hitEffectLife);
     }
 

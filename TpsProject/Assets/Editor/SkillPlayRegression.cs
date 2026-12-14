@@ -122,6 +122,11 @@ public static class SkillPlayRegression
         Expect(input.Move == Vector2.zero && input.WeaponSlotPressed == 0 && !loadout.TrySelectSlot(1), "Gameplay input leaks through the menu.");
         float ready = Time.realtimeSinceStartup + 0.3f;
         while (Time.realtimeSinceStartup < ready) yield return null;
+        PlayerSkill firstOffer = ui.Offers[0];
+        Expect(ui.TryReroll() && ui.Offers[0] != firstOffer && skills.SelectionCount == 0, "Reroll consumed a selection or kept the first card.");
+        ready = Time.realtimeSinceStartup + 0.3f;
+        while (Time.realtimeSinceStartup < ready) yield return null;
+        Expect(!ui.TryReroll(), "Second reroll was accepted.");
         Button choice = ui.GetComponentsInChildren<Button>()[0];
         PlayerSkill selected = ui.Offers[0];
         Vector2 position = RectTransformUtility.WorldToScreenPoint(null, ((RectTransform)choice.transform).TransformPoint(((RectTransform)choice.transform).rect.center));
@@ -141,7 +146,7 @@ public static class SkillPlayRegression
         yield return null;
         yield return null;
         Expect(!ui.IsOpen && stage.CurrentStage == 2 && skills.Level(selected) == 1, "Real mouse selection did not apply one skill/advance one stage.");
-        int expectedStageAmmo = loadout.IsShotgunEquipped ? 32 : 90;
+        int expectedStageAmmo = loadout.IsShotgunEquipped ? 32 : loadout.IsSniperEquipped ? 10 : 90;
         Expect(shooter.AmmoInMag + shooter.ReserveAmmo == expectedStageAmmo && !input.FireHeld, "Selection leaked gunfire or failed to refill.");
         Expect(!ui.TryChoose(1) && stage.CurrentStage == 2, "Double selection granted an extra stage.");
 

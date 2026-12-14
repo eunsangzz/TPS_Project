@@ -32,7 +32,7 @@ public class StageStatusUI : MonoBehaviour
     {
         if (canvas == null) return;
         if (health == null) health = FindFirstObjectByType<PlayerHealth>();
-        canvas.enabled = isActiveAndEnabled && (health == null || !health.IsDead) && Time.timeScale > 0f;
+        canvas.enabled = isActiveAndEnabled && !WardenArrival.Playing && (health == null || !health.IsDead) && Time.timeScale > 0f;
         CombatHUDStyle.ApplySafeArea(safeArea);
     }
 
@@ -44,7 +44,8 @@ public class StageStatusUI : MonoBehaviour
         EnsureUI();
         if (stageText != null)
         {
-            stageText.text = $"스테이지 {stage}";
+            stageText.text = RunSelection.Selected == RunMode.Survival ? $"스테이지 {stage}" :
+                RunSelection.Selected == RunMode.Challenge ? $"CHALLENGE   {stage} / 5" : $"MISSION   {stage} / 3";
         }
 
         if (remainingEnemiesText != null)

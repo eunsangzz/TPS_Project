@@ -170,6 +170,16 @@ public class LoginScreenUI : MonoBehaviour
 
         CreateText("Title", panelObject.transform, "TPS PROJECT", 32, FontStyle.Bold, TextAnchor.MiddleLeft, new Color(0.92f, 0.96f, 1f, 1f), 42f);
         BuildProfile(panelObject.transform);
+        var modeButton = CreateButton(panelObject.transform, "RunMode", "", null);
+        var modeLabel = modeButton.GetComponentInChildren<Text>();
+        void RefreshMode() => modeLabel.text = "MODE     <   " + RunSelection.Selected.ToString().ToUpperInvariant() + "   >";
+        modeButton.onClick.AddListener(() =>
+        {
+            RunSelection.Selected = (RunMode)(((int)RunSelection.Selected + 1) % 3);
+            RefreshMode();
+        });
+        RefreshMode();
+        modeButton.image.color = new Color(0.12f, 0.26f, 0.32f);
         soloButton = CreateButton(panelObject.transform, "SoloButton", "SOLO", () => SceneManager.LoadScene(mainSceneName));
         coopButton = CreateButton(panelObject.transform, "CoopButton", "MULTIPLAYER (2 PLAYERS)", () =>
         {
@@ -481,7 +491,7 @@ public class LoginScreenUI : MonoBehaviour
 
         Button button = buttonObject.GetComponent<Button>();
         button.targetGraphic = image;
-        button.onClick.AddListener(onClick);
+        if (onClick != null) button.onClick.AddListener(onClick);
 
         Text buttonLabel = CreateText("Label", buttonObject.transform, label, 15, FontStyle.Bold, TextAnchor.MiddleCenter, Color.white, 46f);
         Stretch(buttonLabel.rectTransform);

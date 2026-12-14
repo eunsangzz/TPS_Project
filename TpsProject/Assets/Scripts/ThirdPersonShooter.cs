@@ -63,12 +63,11 @@ public class ThirdPersonShooter : MonoBehaviour
     private bool shotDamagedEnemy;
     private bool ownsShotgunData;
 
-    private WeaponData.Stats StatsFor(WeaponData data)
-    {
-        PlayerSkill upgrade = data == sniperData ? PlayerSkill.SniperUpgrade :
-            data == shotgunData ? PlayerSkill.ShotgunUpgrade : PlayerSkill.RifleUpgrade;
-        return data.GetStats(skills != null ? skills.Level(upgrade) : 0);
-    }
+    private int UpgradeLevel(WeaponData data) => skills == null ? 0 : skills.Level(
+        data == sniperData ? PlayerSkill.SniperUpgrade :
+        data == shotgunData ? PlayerSkill.ShotgunUpgrade : PlayerSkill.RifleUpgrade);
+
+    private WeaponData.Stats StatsFor(WeaponData data) => data.GetStats(UpgradeLevel(data));
 
     private bool ShotgunSelected => loadout != null && loadout.IsShotgunEquipped;
     private bool SniperSelected => loadout != null && loadout.IsSniperEquipped;
@@ -234,9 +233,10 @@ public class ThirdPersonShooter : MonoBehaviour
 
         if (weaponVFX != null)
         {
-            weaponVFX.PlayMuzzleFlash();
-            if (pelletCount > 1) weaponVFX.PlayTracerBurstFromMuzzle(origin, hitPoints);
-            else weaponVFX.PlayTracerFromMuzzle(origin, hitPoints[0]);
+            if (!muzzleBlocked) weaponVFX.PlayMuzzleFlash(weaponVFX.MuzzlePosition, aimDirection);
+            Vector3 tracerStart = isScoped || muzzleBlocked ? origin : weaponVFX.VisualOrigin(origin);
+            if (pelletCount > 1) weaponVFX.PlayTracerBurstFromMuzzle(tracerStart, hitPoints);
+            else weaponVFX.PlayTracerFromMuzzle(tracerStart, hitPoints[0]);
         }
 
         if (animator != null)
@@ -335,7 +335,7 @@ public class ThirdPersonShooter : MonoBehaviour
         RaycastHit[] hits = Physics.RaycastAll(ray, data.range, data.hitMask, QueryTriggerInteraction.Ignore);
         System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
         var targets = new System.Collections.Generic.HashSet<EnemyHealth>();
-        int limit = skills != null && skills.HasPiercing ? 2 : 1;
+        int limit = skills == null ? 1 : data == weaponData ? skills.RifleTargetLimit : skills.HasPiercing ? 2 : 1;
         foreach (RaycastHit hit in hits)
         {
             if (IsOwnCollider(hit.collider)) continue;
@@ -349,9 +349,15 @@ public class ThirdPersonShooter : MonoBehaviour
             if (enemy != null && enemy.currentHealth < healthBefore)
             {
                 shotDamagedEnemy = true;
+                // Pellets share one application of status effects per target per shot.
+                if (skills != null && !enemy.IsDead && !shotDamage.ContainsKey(enemy))
+                {
+                    int level = UpgradeLevel(data);
+                    EnemyTimedEffects.Apply(enemy, GetComponent<SoloCombatStats>(), skills.HasPiercing, level >= 2, level >= 3);
+                }
                 shotDamage.TryGetValue(enemy, out ShotDamage damage);
                 damage.Point = damage.Amount > 0f ? (damage.Point * damage.Amount + hit.point * amount) / (damage.Amount + amount) : hit.point;
-                damage.Amount += amount;
+                damage.Amount += enemy.LastDamageAmount;
                 shotDamage[enemy] = damage;
             }
             if (weaponVFX != null)

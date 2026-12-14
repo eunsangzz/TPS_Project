@@ -94,7 +94,8 @@ public class PlayerDamageFlashUI : MonoBehaviour
         float elapsed = 0f;
         while (elapsed < fadeDuration)
         {
-            elapsed += Time.deltaTime;
+            // A last hit can land on the same frame that the result screen pauses combat.
+            elapsed += Time.unscaledDeltaTime;
             float alpha = Mathf.Lerp(flashColor.a, 0f, elapsed / Mathf.Max(0.01f, fadeDuration));
             flashImage.color = new Color(flashColor.r, flashColor.g, flashColor.b, alpha);
             yield return null;

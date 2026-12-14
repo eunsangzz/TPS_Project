@@ -22,6 +22,7 @@ public class ThirdPersonMotor : MonoBehaviour
     [SerializeField] private PlayerDodge dodge;
 
     private CharacterController controller;
+    private PlayerSkills skills;
 
     private Vector3 velocity;
     private Vector3 currentMove;
@@ -42,6 +43,22 @@ public class ThirdPersonMotor : MonoBehaviour
         PlayerLean lean = GetComponent<PlayerLean>();
         if (lean == null) lean = gameObject.AddComponent<PlayerLean>();
         lean.Initialize(animator);
+    }
+
+    internal void EnterCourt()
+    {
+        if (cover != null && cover.InCover) cover.ExitCover();
+        dodge.Cancel();
+        GetComponent<PlayerLean>()?.Cancel();
+        input.SuppressCombatInput();
+        velocity = currentMove = Vector3.zero;
+        currentSpeed = 0;
+        moveYawLocked = false;
+        controller.enabled = false;
+        transform.SetPositionAndRotation(WardenArena.PlayerSpawn(), Quaternion.identity);
+        controller.enabled = true;
+        if (cameraController == null) cameraController = FindFirstObjectByType<ThirdPersonCamera>();
+        if (cameraController != null) cameraController.FaceCourt();
     }
 
     private void Update()
@@ -73,7 +90,8 @@ public class ThirdPersonMotor : MonoBehaviour
 
         bool inCover = (cover != null && cover.InCover); 
 
-        float targetSpeed = sprint ? sprintSpeed : moveSpeed;
+        if (skills == null) skills = GetComponent<PlayerSkills>();
+        float targetSpeed = (sprint ? sprintSpeed : moveSpeed) * (skills != null ? skills.MovementScale : 1f);
         float targetMagnitude = moveInput.magnitude * targetSpeed;
 
         currentSpeed = Mathf.MoveTowards(currentSpeed, targetMagnitude, acceleration * Time.deltaTime);

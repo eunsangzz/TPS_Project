@@ -7,6 +7,9 @@ public class EnemyHealth : MonoBehaviour, IDamageable
     public const float MeleeStartingHealth = 120f;
     public const float RangedStartingHealth = 75f;
 
+    public static event Action<EnemyHealth> Spawned;
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetListeners() => Spawned = null;
     public event Action<EnemyHealth> Died;
     public event Action<EnemyHealth, Vector3, Vector3> Damaged;
 
@@ -28,6 +31,24 @@ public class EnemyHealth : MonoBehaviour, IDamageable
     private bool isDead;
     private readonly System.Collections.Generic.HashSet<ICombatStatsOwner> contributors = new();
     private ICombatStatsOwner lastAttacker;
+    private bool replica;
+    internal SpecialEnemy Special { get; set; }
+    public float LastDamageAmount { get; private set; }
+
+    internal void ApplyReplica(float current, float maximum)
+    {
+        replica = true;
+        currentHealth = current;
+        maxHealth = maximum;
+        HasTakenDamage |= current < maximum;
+        if (current <= 0 && !isDead)
+        {
+            isDead = true;
+            if (Special != null && Special.Role == EncounterRole.Boss) PlayDeathMotion();
+            foreach (var collider in GetComponentsInChildren<Collider>()) collider.enabled = false;
+        }
+        enabled = true; // EnemyHealthBar observes the replica, never simulates it.
+    }
 
     public void TakeDamage(float amount, Vector3 hitPoint, Vector3 hitDirection, ICombatStatsOwner attacker)
     {
@@ -45,13 +66,14 @@ public class EnemyHealth : MonoBehaviour, IDamageable
 
     private void Awake()
     {
+        Spawned?.Invoke(this);
         currentHealth = Mathf.Clamp(currentHealth, 0f, maxHealth);
         if (animator == null) animator = GetComponentInChildren<Animator>();
     }
 
     private void Start()
     {
-        if (CoopLaunch.IsServer) return;
+        if (CoopLaunch.IsServer || (Special != null && Special.Role == EncounterRole.Boss)) return;
         EnemyHealthBar healthBar = GetComponent<EnemyHealthBar>();
         if (healthBar == null) healthBar = gameObject.AddComponent<EnemyHealthBar>();
         healthBar.Initialize(this);
@@ -59,7 +81,7 @@ public class EnemyHealth : MonoBehaviour, IDamageable
 
     private void Update()
     {
-        if (IsDead) return;
+        if (replica || IsDead) return;
 
         if(Time.time >= lastHitTime + regenDelayAfterHit)
         {
@@ -79,14 +101,19 @@ public class EnemyHealth : MonoBehaviour, IDamageable
 
     private void ApplyDamage(float dmg, Vector3 hitPoint, Vector3 hitDirection, ICombatStatsOwner attacker = null)
     {
-        if (IsDead) return;
+        if (replica || IsDead) return;
         if (!float.IsFinite(dmg) || dmg <= 0f) return;
+        if (Special != null) dmg = Special.ModifyDamage(dmg, hitDirection);
+        LastDamageAmount = dmg;
+        if (dmg <= 0f) return;
 
         lastAttacker = attacker;
         if (attacker != null) contributors.Add(attacker);
 
         lastHitTime = Time.time;
         HasTakenDamage = true;
+        if (attacker is CoopPlayer coop && Special != null && Special.Role == EncounterRole.Boss)
+            coop.CreditBossDamage(Mathf.Min(currentHealth, dmg));
         currentHealth = Mathf.Max(0f, currentHealth - dmg);
         Damaged?.Invoke(this, hitPoint, hitDirection);
 
@@ -97,6 +124,7 @@ public class EnemyHealth : MonoBehaviour, IDamageable
     {
         if (isDead) return;
         isDead = true;
+        if (Special != null) Special.StopCombat();
         // Final attribution is fixed before any death subscriber can advance the wave.
         if (lastAttacker != null)
         {
@@ -112,6 +140,16 @@ public class EnemyHealth : MonoBehaviour, IDamageable
         GetComponent<EnemyCombat>()?.CancelPendingAttack();
         GetComponentInChildren<DodgeRollAnimation>()?.Cancel();
 
+        PlayDeathMotion();
+        var cols = GetComponentsInChildren<Collider>();
+        foreach (var c in cols) c.enabled = false;
+
+        Died?.Invoke(this);
+        if (!DespawnExternally) Destroy(gameObject, destroyDelay);
+    }
+
+    private void PlayDeathMotion()
+    {
         if (animator != null && animator.runtimeAnimatorController != null)
         {
             // Upper-body aim layers would otherwise cover the full-body death clip.
@@ -120,12 +158,6 @@ public class EnemyHealth : MonoBehaviour, IDamageable
             if (HasAnimatorParameter(dieTrigger, AnimatorControllerParameterType.Trigger)) animator.SetTrigger(dieTrigger);
             else if (animator.HasState(0, Animator.StringToHash("Base Layer.Die"))) animator.Play("Base Layer.Die", 0, 0f);
         }
-
-        var cols = GetComponentsInChildren<Collider>();
-        foreach (var c in cols) c.enabled = false;
-
-        Died?.Invoke(this);
-        if (!DespawnExternally) Destroy(gameObject, destroyDelay);
     }
 
     private bool HasAnimatorParameter(string parameter, AnimatorControllerParameterType type)

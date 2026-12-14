@@ -16,6 +16,17 @@ public class CoopDedicatedSmoke : MonoBehaviour
     private IEnumerator flow;
     private double deadline;
     private bool failed;
+    private SpecialEnemy observedBoss;
+    private Transform observedHand, observedHead;
+    private float overhead = float.NegativeInfinity;
+
+    // Sample the rendered pose after the Warden layer. Update sees restored locomotion.
+    private void LateUpdate()
+    {
+        if (observedBoss == null || observedBoss.State.Move != SpecialMove.Slam) return;
+        overhead = Mathf.Max(overhead, observedHand.position.y - observedHead.position.y);
+    }
+
     private static readonly BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private CoopSessionController Session => CoopSessionController.Instance;
 
@@ -39,6 +50,48 @@ public class CoopDedicatedSmoke : MonoBehaviour
         Application.targetFrameRate = 60;
         Application.logMessageReceived += driver.OnLog;
         driver.flow = driver.Run();
+        if (driver.role == "a" && driver.scenario == "team" && Array.IndexOf(args, "-coopCapture") >= 0)
+            driver.StartCoroutine(driver.CaptureTeam());
+    }
+
+    // Optional development footage, kept outside the normal smoke-test timing path.
+    private IEnumerator CaptureTeam()
+    {
+        string output = Path.Combine(folder, "frames");
+        Directory.CreateDirectory(output);
+        while (CoopPlayer.Local == null || CoopPlayer.Local.Teammate == null || !CoopPlayer.Local.Teammate.Downed)
+            yield return null;
+        var view = CoopPlayer.Local.View.Camera;
+        var target = new RenderTexture(1280, 720, 24);
+        var image = new Texture2D(1280, 720, TextureFormat.RGB24, false);
+        var old = view.targetTexture;
+        view.targetTexture = target;
+        double start = Time.realtimeSinceStartupAsDouble;
+        int index = 0;
+        while (view != null && Time.realtimeSinceStartupAsDouble - start < 9)
+        {
+            if (Time.realtimeSinceStartupAsDouble - start < index / 15.0) { yield return null; continue; }
+            foreach (var canvas in FindObjectsByType<Canvas>())
+            {
+                if (!canvas.isRootCanvas || canvas.renderMode != RenderMode.ScreenSpaceOverlay) continue;
+                canvas.renderMode = RenderMode.ScreenSpaceCamera;
+                canvas.worldCamera = view;
+                canvas.planeDistance = 0.25f;
+            }
+            Canvas.ForceUpdateCanvases();
+            view.Render();
+            var previous = RenderTexture.active;
+            RenderTexture.active = target;
+            image.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0);
+            image.Apply();
+            RenderTexture.active = previous;
+            File.WriteAllBytes(Path.Combine(output, $"team{index++:0000}.jpg"), image.EncodeToJPG(90));
+            yield return null;
+        }
+        if (view != null) view.targetTexture = old;
+        target.Release();
+        Destroy(target);
+        Destroy(image);
     }
 
     private void OnLog(string message, string trace, LogType type)
@@ -116,6 +169,101 @@ public class CoopDedicatedSmoke : MonoBehaviour
         while (!Has("id-a")) yield return null;
         ulong owner = ulong.Parse(File.ReadAllText(Path.Combine(folder, "id-a")));
         shooter = match.Players.Single(p => p.OwnerClientId == owner);
+        if (scenario == "team")
+        {
+            var checks = CoopTeamChecks.Server(folder, shooter);
+            while (checks.MoveNext()) yield return checks.Current;
+        }
+        if (scenario == "challenge" || scenario == "mission")
+        {
+            bool mission = scenario == "mission";
+            int finalWave = mission ? 3 : 5;
+            Require(match.Mode.Value == (mission ? RunMode.Mission : RunMode.Challenge), "Wrong dedicated run mode.");
+            for (int wave = 1; wave <= finalWave; wave++)
+            {
+                if (wave == 5)
+                {
+                    while (match.Phase.Value != CoopMatchPhase.BossArrival) yield return null;
+                    Require(match.Players.All(p => !p.CanAct && Vector3.Distance(p.transform.position, WardenArena.Center) < 11) &&
+                        Vector3.Distance(match.Players[0].transform.position, match.Players[1].transform.position) > 3,
+                        "Players were not placed separately in the court.");
+                    var warden = match.LivingEnemies.Single();
+                    warden.ApplyDamage(12);
+                    Require(warden.currentHealth == warden.maxHealth, "Vulnerable during arrival.");
+                }
+                while (!match.Fighting || match.Wave.Value != wave) yield return null;
+                var definition = match.tuning.WaveFor(match.Mode.Value, wave);
+                while (match.LivingEnemies.Count() < definition.Roster(true).Length) yield return null;
+                Require(match.Enemies.Value == definition.Roster(true).Length, "Wrong roster count.");
+                if (wave != 5)
+                    foreach (var enemy in match.LivingEnemies) enemy.GetComponent<CoopEnemy>().StopCombat();
+                while (!Has("wave-a-" + wave) || !Has("wave-b-" + wave)) yield return null;
+                if (mission)
+                {
+                    foreach (var member in match.Players)
+                    {
+                        var body = member.GetComponent<CharacterController>();
+                        body.enabled = false;
+                        member.transform.position = match.Objective.Value + Vector3.up * 0.1f +
+                            Vector3.right * (member == shooter ? 1.2f : -1.2f);
+                        member.GetComponent<CoopOwnerTransform>().Teleport(member.transform.position, member.transform.rotation, member.transform.localScale);
+                        body.enabled = true;
+                    }
+                }
+                if (wave == 5)
+                {
+                    var leader = match.LivingEnemies.Single();
+                    var special = leader.GetComponent<SpecialEnemy>();
+                    typeof(SpecialEnemy).GetMethod("Begin", Private).Invoke(special, new object[] { SpecialMove.Slam, 1.25f });
+                    while (!Has("slam-a") || !Has("slam-b")) yield return null;
+                    leader.TakeDamage(12, leader.transform.position + Vector3.up * 1.7f, -leader.transform.forward);
+                    Require(special.State.Move == SpecialMove.Slam, "Hit interrupted the boss attack.");
+                    while (!Has("spark-a") || !Has("spark-b")) yield return null;
+                    Debug.Log("[DedicatedSmoke] Both clients presented the Warden slam and armor impact.");
+                    var summon = typeof(CoopMatchController).GetMethod("Summon", Private);
+                    foreach (var add in new[] { EncounterRole.Defender, EncounterRole.Support })
+                    {
+                        summon.Invoke(match, new object[] { add });
+                        summon.Invoke(match, new object[] { add });
+                        var ally = match.LivingEnemies.Single(h => h.GetComponent<SpecialEnemy>().Role == add);
+                        Require(Vector3.Distance(ally.transform.position, leader.transform.position) < 15f &&
+                            match.Players.All(p => Vector3.Distance(ally.transform.position, p.transform.position) >= 8f),
+                            "Unsafe reinforcement placement.");
+                    }
+                    Require(match.LivingEnemies.Count() == 3, "Duplicate or missing boss reinforcement.");
+                    foreach (var add in match.LivingEnemies)
+                        if (add != leader) add.GetComponent<CoopEnemy>().StopCombat();
+                    for (int phase = 2; phase <= 3; phase++)
+                    {
+                        float targetFraction = phase == 2 ? 0.45f : 0.2f;
+                        leader.ApplyDamage(leader.currentHealth - leader.maxHealth * targetFraction);
+                        while (!Has($"lights-{phase}-a") || !Has($"lights-{phase}-b")) yield return null;
+                        if (phase == 2)
+                        {
+                            while (special.State.Move == SpecialMove.Slam) yield return null;
+                            Require(leader.GetComponent<UnityEngine.AI.NavMeshAgent>().Warp(WardenArena.Center + Vector3.up * 0.1f),
+                                "Unable to stage a clear leap lane.");
+                        }
+                        double patternDeadline = Time.realtimeSinceStartupAsDouble + 16;
+                        while (!Has($"pattern-{phase}-a") || !Has($"pattern-{phase}-b"))
+                        {
+                            Require(Time.realtimeSinceStartupAsDouble < patternDeadline,
+                                $"Waiting for pattern {phase}, server move {special.State.Move}.");
+                            yield return null;
+                        }
+                    }
+                }
+                foreach (var enemy in match.LivingEnemies.OrderByDescending(e => e.TryGetComponent<SpecialEnemy>(out var s) && s.Role == EncounterRole.Boss).ToArray())
+                    enemy.ApplyDamage(100000);
+                if (wave == finalWave) break;
+                while (match.Wave.Value == wave) yield return null;
+            }
+            while (!Has("clear-a") || !Has("clear-b")) yield return null;
+            Require(match.Result.Value.ToString().Contains(mission ? "EXTRACTED" : "CHALLENGE CLEAR"), "Missing server victory.");
+            Mark("finish");
+            while (!Has("done-a") || !Has("done-b")) yield return null;
+            yield break;
+        }
         if (scenario == "authority")
         {
             var checks = CoopAuthorityChecks.Server(folder, shooter);
@@ -191,7 +339,7 @@ public class CoopDedicatedSmoke : MonoBehaviour
             using (var writer = new FastBufferWriter(9, Allocator.Temp))
             {
                 writer.WriteValueSafe((byte)1); writer.WriteValueSafe(999UL);
-                Session.Network.CustomMessagingManager.SendNamedMessage("TPS.Ready.6", NetworkManager.ServerClientId, writer);
+                Session.Network.CustomMessagingManager.SendNamedMessage(CoopSessionController.ReadyMessage, NetworkManager.ServerClientId, writer);
             }
             Session.ToggleReady();
             while (!Session.LocalReady) yield return null;
@@ -215,6 +363,115 @@ public class CoopDedicatedSmoke : MonoBehaviour
         var own = CoopPlayer.Local;
         Require(FindObjectsByType<Camera>(FindObjectsSortMode.None).Count(c => c.enabled) == 1 &&
             FindObjectsByType<ThirdPersonInput>(FindObjectsSortMode.None).Count(p => p.enabled) == 1, "Client camera/input isolation failed.");
+        if (scenario == "team" && role == "a")
+        {
+            var checks = CoopTeamChecks.Client(folder, own);
+            while (checks.MoveNext()) yield return checks.Current;
+        }
+        if (scenario == "challenge" || scenario == "mission")
+        {
+            var trial = CoopMatchController.Instance;
+            bool mission = scenario == "mission";
+            int finalWave = mission ? 3 : 5;
+            Require(Session.Mode == (mission ? RunMode.Mission : RunMode.Challenge) && trial.Mode.Value == Session.Mode, "Lobby/trial mode mismatch.");
+            for (int wave = 1; wave <= finalWave; wave++)
+            {
+                if (wave == 5)
+                {
+                    while (!WardenArrival.Playing || !FindObjectsByType<SpecialEnemy>().Any(e => e.State.Move == SpecialMove.Arrival))
+                        yield return null;
+                    while (WardenArrival.Playing) yield return null;
+                    Require(Vector3.Distance(CoopPlayer.Local.PresentationPosition, WardenArena.Center) < 12,
+                        "Owner view did not reach the court.");
+                    Debug.Log("[DedicatedSmoke] Chapel court, owner relocation and boss arrival passed.");
+                }
+                while (trial.Wave.Value != wave || !trial.Fighting) yield return null;
+                var expected = trial.tuning.WaveFor(trial.Mode.Value, wave).Roster(true);
+                foreach (var specialty in expected.Where(r => r != EncounterRole.Melee && r != EncounterRole.Ranged))
+                    while (!FindObjectsByType<SpecialEnemy>().Any(e => e.Role == specialty)) yield return null;
+                Mark("wave-" + role + "-" + wave);
+                if (wave == 5)
+                {
+                    var boss = FindObjectsByType<SpecialEnemy>().Single(e => e.Role == EncounterRole.Boss);
+                    var animator = boss.GetComponentInChildren<Animator>();
+                    observedHand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+                    observedHead = animator.GetBoneTransform(HumanBodyBones.Head);
+                    observedBoss = boss;
+                    double limit = Time.realtimeSinceStartupAsDouble + 5;
+                    while (overhead < 0.2f)
+                    {
+                        if (Time.realtimeSinceStartupAsDouble >= limit)
+                            throw new Exception($"Missing remote pose, last={boss.State.Move}, peak={overhead}.");
+                        yield return null;
+                    }
+                    observedBoss = null;
+                    Mark("slam-" + role);
+                    var sparks = boss.transform.Find("SpecialEffects/Warden sparks").GetComponent<ParticleSystem>();
+                    while (sparks.particleCount == 0)
+                    {
+                        Require(Time.realtimeSinceStartupAsDouble < limit, "Missing remote boss hit.");
+                        yield return null;
+                    }
+                    Require(boss.State.Move == SpecialMove.Slam, "Only the later ground impact was observed.");
+                    Debug.Log($"[DedicatedSmoke] Remote Warden raised wrist {overhead:F2}m above head. Hit particles={sparks.particleCount}.");
+                    Mark("spark-" + role);
+                    var court = WardenCourtEffects.Current;
+                    var lamp = court.GetComponentsInChildren<Light>().First(light => light.name == "Amber lamp");
+                    for (int phase = 2; phase <= 3; phase++)
+                    {
+                        double lightDeadline = Time.realtimeSinceStartupAsDouble + 6;
+                        while (court.Phase != phase || (phase == 2 ? lamp.color.b <= 0.95f : lamp.color.r <= 0.95f))
+                        {
+                            Require(Time.realtimeSinceStartupAsDouble < lightDeadline, "Missing court lighting phase " + phase);
+                            yield return null;
+                        }
+                        Mark($"lights-{phase}-" + role);
+                        double patternDeadline = Time.realtimeSinceStartupAsDouble + 15;
+                        foreach (var expectedMove in phase == 2 ? new[] { SpecialMove.Leap, SpecialMove.Spin }
+                            : new[] { SpecialMove.Shockwave })
+                        {
+                            while (boss.State.Move != expectedMove)
+                            {
+                                Require(Time.realtimeSinceStartupAsDouble < patternDeadline,
+                                    $"Missing {expectedMove}, last {boss.State.Move}.");
+                                yield return null;
+                            }
+                            var center = boss.State.Origin;
+                            float height = 0;
+                            while (boss.State.Move == expectedMove)
+                            {
+                                Require(Time.realtimeSinceStartupAsDouble < patternDeadline &&
+                                    Vector3.Distance(center, boss.State.Origin) < 0.01f, "Pattern stalled or mark drifted.");
+                                height = Mathf.Max(height, boss.transform.position.y - center.y);
+                                yield return null;
+                            }
+                            if (expectedMove == SpecialMove.Leap)
+                                Require(height > 2.5f && Vector3.Distance(boss.transform.position, center) < 1.6f,
+                                    $"Missing replicated leap, peak {height}, end {boss.transform.position}, mark {center}.");
+                        }
+                        Mark($"pattern-{phase}-" + role);
+                    }
+                    Debug.Log("[DedicatedSmoke] Lighting, leap, spin and shockwave passed.");
+                }
+                if (wave == finalWave) break;
+                while (trial.Phase.Value != CoopMatchPhase.SkillSelection || own.Skills.Selected.Value) yield return null;
+                own.Skills.RequestChoice(0);
+            }
+            while (trial.Phase.Value != CoopMatchPhase.GameOver) yield return null;
+            Require(trial.Result.Value.ToString().Contains(mission ? "EXTRACTED" : "CHALLENGE CLEAR") && trial.Score.Value > 0, "Victory not replicated.");
+            if (!mission)
+            {
+                yield return null;
+                Require(WardenArrival.Playing && trial.NextWave.Value > trial.NetworkManager.ServerTime.Time,
+                    "Missing synchronized victory presentation.");
+                while (WardenArrival.Playing) yield return null;
+                Debug.Log("[DedicatedSmoke] Victory presentation finished.");
+            }
+            Mark("clear-" + role);
+            while (!Has("finish")) yield return null;
+            Mark("done-" + role);
+            yield break;
+        }
         if (scenario == "authority" && role == "a")
         {
             var checks = CoopAuthorityChecks.Client(folder, own);

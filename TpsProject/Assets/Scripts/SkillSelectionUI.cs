@@ -19,6 +19,11 @@ public class SkillSelectionUI : MonoBehaviour
     private Canvas canvas;
     private RectTransform surface, content;
     private Text heading, stageLabel, activeLabel;
+    private Button reroll;
+    private Text rerollLabel;
+    private int stage;
+    private CoopSkillOffer displayedOffer;
+    private bool awaitingReroll;
     private readonly Card[] cards = new Card[3];
     private PlayerSkill[] offers;
     private PlayerSkills skills;
@@ -48,7 +53,8 @@ public class SkillSelectionUI : MonoBehaviour
         if (canvas == null) Build();
         canvas.sortingOrder = 90;
         GameUIInput.EnsureEventSystem(transform);
-        offers = owner.RollOffers();
+        stage = completedStage;
+        offers = owner.OffersForStage(stage);
         completed = onSelected;
         previousTimeScale = Time.timeScale;
         previousCursor = Cursor.lockState;
@@ -64,11 +70,10 @@ public class SkillSelectionUI : MonoBehaviour
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         IsOpen = true;
-        openedAt = Time.unscaledTime;
         if (health != null) health.Died += HandleDeath;
         stageLabel.text = $"STAGE {completedStage:00} COMPLETE";
-        activeLabel.text = owner.ActiveSummary();
-        RenderOffers(owner.Level);
+        ShowBuild(owner.SynergySummary);
+        RenderOffers(owner.Level, owner.Rerolled);
         surface.gameObject.SetActive(true);
         Canvas.ForceUpdateCanvases();
         Layout();
@@ -85,11 +90,9 @@ public class SkillSelectionUI : MonoBehaviour
         if (canvas == null) Build();
         canvas.sortingOrder = 500;
         GameUIInput.EnsureEventSystem(transform);
-        offers = owner.Offer.Value.Choices;
-        openedAt = Time.unscaledTime;
         IsOpen = true;
-        activeLabel.text = "CHOOSE ONE UPGRADE  /  HOLD TAB: YOUR BUILD";
-        RenderOffers(owner.Level);
+        ShowBuild(owner.SynergySummary);
+        RefreshCoopOffer();
         surface.gameObject.SetActive(true);
         Canvas.ForceUpdateCanvases();
         Layout();
@@ -97,8 +100,24 @@ public class SkillSelectionUI : MonoBehaviour
         return true;
     }
 
-    private void RenderOffers(Func<PlayerSkill, int> level)
+    private void ShowBuild(string synergies)
     {
+        activeLabel.text = "HOLD TAB  /  YOUR BUILD" + (synergies.Length == 0 ? "" : "\nACTIVE   " + synergies);
+    }
+
+    private void RefreshCoopOffer()
+    {
+        displayedOffer = coopSkills.Offer.Value;
+        offers = displayedOffer.Choices;
+        RenderOffers(coopSkills.Level, displayedOffer.Rerolled);
+    }
+
+    private void RenderOffers(Func<PlayerSkill, int> level, bool rerolled)
+    {
+        awaitingReroll = false;
+        openedAt = Time.unscaledTime;
+        reroll.interactable = !rerolled;
+        rerollLabel.text = rerolled ? "REROLL  0/1" : "REROLL  1/1";
         for (int i = 0; i < cards.Length; i++)
         {
             PlayerSkill skill = offers[i];
@@ -107,11 +126,17 @@ public class SkillSelectionUI : MonoBehaviour
             card.Icon.Skill = skill;
             card.Icon.color = accent;
             card.Icon.SetVerticesDirty();
-            card.Category.text = PlayerSkills.Category(skill);
-            card.Category.color = accent;
-            card.Stripe.GetComponent<Image>().color = accent;
+            string preview = SkillGrowth.Preview(skill, level);
+            int tier = preview.Length > 0 ? 3 : PlayerSkills.IsWeaponUnlock(skill) ? 2 :
+                PlayerSkills.IsPermanentUpgrade(skill) ? level(skill) + 1 : 1;
+            string rarity = tier == 3 ? "EPIC" : tier == 2 ? "RARE" : "COMMON";
+            Color tierColor = tier == 3 ? new Color(0.86f, 0.63f, 1f) :
+                tier == 2 ? new Color(0.38f, 0.8f, 1f) : new Color(0.71f, 0.8f, 0.82f);
+            card.Category.text = rarity + "   /   " + PlayerSkills.Category(skill);
+            card.Category.color = tierColor;
+            card.Stripe.GetComponent<Image>().color = tierColor;
             card.Title.text = PlayerSkills.Title(skill);
-            card.Description.text = PlayerSkills.Description(skill);
+            card.Description.text = PlayerSkills.Description(skill) + (preview.Length > 0 ? "\n" + preview : "");
             card.Level.text = PlayerSkills.IsWeaponUnlock(skill) ? "WEAPON UNLOCK" :
                 PlayerSkills.IsPermanentUpgrade(skill) ? $"LV {level(skill)} > {level(skill) + 1}   /   MAX {PlayerSkills.MaxLevel(skill)}" : "BONUS REWARD";
             card.Action.text = PlayerSkills.IsWeaponUnlock(skill) ? "UNLOCK  >" : "ACQUIRE  >";
@@ -120,13 +145,36 @@ public class SkillSelectionUI : MonoBehaviour
         }
     }
 
-    public bool TryChoose(int index)
+    private bool CanInteract => IsOpen && !awaitingReroll && !CombatRecordUI.Held &&
+        (CombatRecordUI.Instance == null || !CombatRecordUI.Instance.IsOpen) && Time.unscaledTime - openedAt >= 0.2f;
+
+    public bool TryReroll()
     {
-        if (!IsOpen || CombatRecordUI.Held || (CombatRecordUI.Instance != null && CombatRecordUI.Instance.IsOpen) ||
-            Time.unscaledTime - openedAt < 0.2f || index < 0 || index >= offers.Length) return false;
+        if (!CanInteract || !reroll.interactable) return false;
         if (coopMode)
         {
-            if (coopSkills == null || coopSkills.Selected.Value) return false;
+            if (coopSkills == null || coopSkills.Selected.Value || !displayedOffer.Equals(coopSkills.Offer.Value)) return false;
+            awaitingReroll = true;
+            reroll.interactable = false;
+            rerollLabel.text = "ROLLING...";
+            coopSkills.RequestReroll();
+        }
+        else
+        {
+            if (skills == null || !skills.TryReroll(stage)) return false;
+            offers = skills.OffersForStage(stage);
+            RenderOffers(skills.Level, true);
+        }
+        EventSystem.current?.SetSelectedGameObject(cards[0].Button.gameObject);
+        return true;
+    }
+
+    public bool TryChoose(int index)
+    {
+        if (!CanInteract || index < 0 || index >= offers.Length) return false;
+        if (coopMode)
+        {
+            if (coopSkills == null || coopSkills.Selected.Value || !displayedOffer.Equals(coopSkills.Offer.Value)) return false;
             coopSkills.RequestChoice(index);
             return true;
         }
@@ -171,7 +219,8 @@ public class SkillSelectionUI : MonoBehaviour
             var match = CoopMatchController.Instance;
             if (coopSkills == null || !coopSkills.IsSpawned || match == null) { Cancel(); return; }
             int seconds = Mathf.CeilToInt((float)System.Math.Max(0, match.SelectionDeadline.Value - coopSkills.NetworkManager.ServerTime.Time));
-            stageLabel.text = $"WAVE {match.Wave.Value:00} COMPLETE  /  {seconds}s  /  AUTO: FIRST CARD";
+            if (!displayedOffer.Equals(coopSkills.Offer.Value)) RefreshCoopOffer();
+            stageLabel.text = $"WAVE {match.Wave.Value:00} CLEAR  /  {seconds}s  /  AUTO PICK 1";
         }
         else if (skills == null || !skills.isActiveAndEnabled) { Cancel(); return; }
         Vector2 size = ((RectTransform)canvas.transform).rect.size;
@@ -223,6 +272,15 @@ public class SkillSelectionUI : MonoBehaviour
             card.Level = Label("Level", card.Rect, "", 14, new Color(0.62f, 0.66f, 0.68f));
             card.Action = Label("Acquire", card.Rect, "ACQUIRE  >", 16, Color.white);
         }
+        RectTransform button = Rect("Reroll", content);
+        var backgroundImage = button.gameObject.AddComponent<Image>();
+        backgroundImage.color = new Color(0.17f, 0.31f, 0.35f);
+        reroll = button.gameObject.AddComponent<Button>();
+        reroll.targetGraphic = backgroundImage;
+        reroll.onClick.AddListener(() => TryReroll());
+        rerollLabel = Label("Remaining", button, "", 14, Color.white);
+        rerollLabel.alignment = TextAnchor.MiddleCenter;
+        Stretch(rerollLabel.rectTransform);
         surface.gameObject.SetActive(false);
     }
 
@@ -236,8 +294,11 @@ public class SkillSelectionUI : MonoBehaviour
         float height = narrow ? 668f : 558f;
         Place(content, (lastSize.x - width) * 0.5f, (lastSize.y - height) * 0.5f, width, height);
         Place(stageLabel.rectTransform, 0f, 0f, width, 24f);
-        heading.fontSize = narrow ? 28 : 34;
-        Place(heading.rectTransform, 0f, 30f, width, 42f);
+        heading.fontSize = narrow ? 24 : 34;
+        heading.text = narrow ? "UPGRADES" : "FIELD UPGRADES";
+        float buttonWidth = narrow ? 110f : 152f;
+        Place(heading.rectTransform, 0f, 30f, width - buttonWidth - 4f, 42f);
+        Place((RectTransform)reroll.transform, width - buttonWidth, 29f, buttonWidth, 40f);
         float cardWidth = narrow ? width : (width - 32f) / 3f;
         for (int i = 0; i < cards.Length; i++)
         {
@@ -250,7 +311,7 @@ public class SkillSelectionUI : MonoBehaviour
                 Place(card.Category.rectTransform, 62f, 12f, cardWidth - 76f, 18f);
                 Place(card.Title.rectTransform, 62f, 31f, cardWidth - 76f, 26f);
                 card.Title.fontSize = 19;
-                card.Description.fontSize = 16;
+                card.Description.fontSize = 14;
                 Place(card.Description.rectTransform, 16f, 66f, cardWidth - 32f, 56f);
                 Place(card.Level.rectTransform, 16f, 124f, cardWidth - 110f, 20f);
                 Place(card.Action.rectTransform, cardWidth - 96f, 123f, 84f, 22f);
@@ -262,7 +323,7 @@ public class SkillSelectionUI : MonoBehaviour
                 Place(card.Icon.rectTransform, 24f, 63f, 68f, 68f);
                 Place(card.Title.rectTransform, 24f, 153f, cardWidth - 48f, 32f);
                 card.Title.fontSize = 24;
-                card.Description.fontSize = 18;
+                card.Description.fontSize = 16;
                 Place(card.Description.rectTransform, 24f, 201f, cardWidth - 48f, 72f);
                 Place(card.Level.rectTransform, 24f, 279f, cardWidth - 48f, 22f);
                 Place(card.Action.rectTransform, 24f, 320f, cardWidth - 48f, 24f);

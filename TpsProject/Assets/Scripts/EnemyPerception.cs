@@ -1,7 +1,10 @@
 using UnityEngine;
+using Unity.Profiling;
 
 public class EnemyPerception : MonoBehaviour
 {
+    private static readonly ProfilerMarker VisionMarker = new("TPS.Enemy.Vision");
+    private RaycastHit[] sightHits;
     [Header("References")]
     public Transform self;
     public Transform head;
@@ -27,6 +30,7 @@ public class EnemyPerception : MonoBehaviour
 
     public bool CanSeePlayer(bool isRanged)
     {
+        using var sample = VisionMarker.Auto();
         if (player == null || head == null) return false;
 
         Vector3 origin = head.position;
@@ -50,19 +54,33 @@ public class EnemyPerception : MonoBehaviour
 
     private bool HasLineOfSight(Vector3 origin, Vector3 direction, float distance)
     {
-        RaycastHit[] hits = Physics.RaycastAll(origin, direction, distance, obstacleMask, QueryTriggerInteraction.Ignore);
-        System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+        if (!TryNearestHit(new Ray(origin, direction), distance, obstacleMask, QueryTriggerInteraction.Ignore,
+            self, ref sightHits, out var hit)) return true;
+        return hit.collider.transform.IsChildOf(player);
+    }
 
-        foreach (RaycastHit hit in hits)
+    // NonAlloc results are unordered and can omit even the nearest wall on overflow.
+    // Retry a saturated query before selecting the closest non-self collider.
+    internal static bool TryNearestHit(Ray ray, float range, int mask, QueryTriggerInteraction triggers,
+        Transform self, ref RaycastHit[] hits, out RaycastHit closest, Transform alsoIgnore = null)
+    {
+        hits ??= new RaycastHit[8];
+        int count;
+        while ((count = Physics.RaycastNonAlloc(ray, hits, range, mask, triggers)) == hits.Length)
+            System.Array.Resize(ref hits, count * 2);
+
+        closest = default;
+        float distance = float.PositiveInfinity;
+        for (int i = 0; i < count; i++)
         {
-            Transform hitTransform = hit.transform;
-            if (hitTransform == null) continue;
-            if (self != null && (hitTransform == self || hitTransform.IsChildOf(self))) continue;
-
-            return hitTransform == player || hitTransform.IsChildOf(player);
+            if (hits[i].distance >= distance) continue;
+            var candidate = hits[i].collider.transform;
+            if (self != null && candidate.IsChildOf(self)) continue;
+            if (alsoIgnore != null && candidate.IsChildOf(alsoIgnore)) continue;
+            closest = hits[i];
+            distance = closest.distance;
         }
-
-        return true;
+        return distance < float.PositiveInfinity;
     }
 
     private bool IsInsideViewCone(Vector3 worldDir)

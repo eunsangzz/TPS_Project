@@ -7,7 +7,7 @@ public static class CoopRulesChecks
     public static void RunBatch()
     {
         void Check(bool value, string message) { if (!value) throw new Exception(message); }
-        Check(CoopRules.Protocol == 6, "Wrong control protocol.");
+        Check(CoopRules.Protocol == 12, "Wrong control protocol.");
         Check(CoopLagCompensation.ValidTime(9.85, 10, 0.02, 9.8), "Normal lag-compensated shot rejected.");
         Check(!CoopLagCompensation.ValidTime(double.NaN, 10, 0, 0) &&
             !CoopLagCompensation.ValidTime(double.PositiveInfinity, 10, 0, 0) &&

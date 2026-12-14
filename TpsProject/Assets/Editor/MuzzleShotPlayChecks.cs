@@ -153,6 +153,9 @@ public static class MuzzleShotPlayChecks
         Debug.Log("[MuzzleShot] PASS: hip/shoulder shots use the moved/rotated muzzle and muzzle-based weapon range.");
 
         var cameraController = camera.gameObject.AddComponent<ThirdPersonCamera>();
+        // This fixture uses a fixed camera, without the gameplay follow rig. Its LateUpdate
+        // would move the camera to ground level during the frame spent removing the wall.
+        cameraController.enabled = false;
         FieldInfo aimStateField = typeof(ThirdPersonCamera).GetField("aimState", Private);
         aimStateField.SetValue(cameraController, Enum.Parse(aimStateField.FieldType, "Scope"));
         Vector3 cameraCenterOrigin = camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f)).origin;
@@ -166,6 +169,8 @@ public static class MuzzleShotPlayChecks
         Require(Mathf.Abs(health.currentHealth - (previous - rifle.damage)) < 0.01f, "Visual muzzle clipping blocked scoped camera-center shot.");
         UnityEngine.Object.Destroy(scopedWall); yield return null;
 
+        Require(cameraController.IsScoped && Vector3.Distance(cameraCenterOrigin,
+            camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f)).origin) < 0.001f, "Scope fixture moved between shots.");
         scopedWall = Wall(new Vector3(0,1.5f,-1), new Vector3(1,0.8f,0.3f));
         previous = health.currentHealth; Fire(shooter, runtimes[0], rifle);
         Require(Mathf.Abs(health.currentHealth - previous) < 0.01f && lineNow.GetPosition(1).z < -0.8f, "Camera-side obstruction did not block scoped shot.");

@@ -6,7 +6,9 @@ public class RunResultUI : MonoBehaviour
 {
     private Text saveState;
 
-    public void Show(int score)
+    public void Show(int score) => ShowEncounter(score, "RUN COMPLETE", "", "");
+
+    public void ShowEncounter(int score, string title, string stats, string skills)
     {
         ThirdPersonCamera cameraController = FindFirstObjectByType<ThirdPersonCamera>();
         if (cameraController != null) cameraController.enabled = false;
@@ -31,7 +33,12 @@ public class RunResultUI : MonoBehaviour
         shadeRect.offsetMin = shadeRect.offsetMax = Vector2.zero;
         shade.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.8f);
 
-        MakeText("RUN COMPLETE", 36, 100f);
+        MakeText(title, 36, 158f);
+        MakeText(stats, 19, 104f);
+        var build = MakeText(skills, 16, -202f);
+        build.resizeTextForBestFit = true;
+        build.resizeTextMinSize = 11;
+        build.resizeTextMaxSize = 16;
         MakeText($"SCORE {score:N0}", 28, 40f);
         saveState = MakeText("", 18, -10f);
         GameObject buttonObject = new GameObject("ReturnToLogin", typeof(RectTransform), typeof(Image), typeof(Button));
@@ -45,6 +52,13 @@ public class RunResultUI : MonoBehaviour
         button.targetGraphic = buttonObject.GetComponent<Image>();
         button.onClick.AddListener(() => { Time.timeScale = 1f; SceneManager.LoadScene("Login"); });
         MakeText("RETURN TO LOGIN", 20, -90f);
+        var retry = Instantiate(buttonObject, transform);
+        retry.name = "Restart";
+        retry.GetComponent<RectTransform>().anchoredPosition = new Vector2(0, -150f);
+        var retryButton = retry.GetComponent<Button>();
+        retryButton.onClick = new Button.ButtonClickedEvent();
+        retryButton.onClick.AddListener(() => { Time.timeScale = 1f; SceneManager.LoadScene("MainScene"); });
+        MakeText("RESTART", 20, -150f);
     }
 
     private void Update()

@@ -4,7 +4,7 @@ public static class CoopRules
 {
     public const int MaxPlayers = 2;
     public const int KillScore = 100;
-    public const ushort Protocol = 6;
+    public const ushort Protocol = 12;
 
     public static bool ValidDirection(Vector3 direction) =>
         float.IsFinite(direction.x) && float.IsFinite(direction.y) && float.IsFinite(direction.z) &&

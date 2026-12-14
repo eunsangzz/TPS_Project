@@ -66,17 +66,74 @@ public class StageManager : MonoBehaviour
     private NavMeshPath spawnPath;
     private float totalSpawnArea;
     private SkillSelectionUI skillSelection;
+    private EnemySpawnCatalog catalog;
+    private EnemyHealth boss;
+    private int pendingSpawns;
+    private float startedAt;
+    private bool finished;
+    public bool Finished => finished;
+    public bool AllCleared => aliveEnemies.Count == 0 && pendingSpawns == 0;
+    public RunMode Mode { get; private set; }
+    public IReadOnlyList<EnemyHealth> Living => aliveEnemies;
+    public EnemySpawnCatalog Catalog => catalog != null ? catalog : catalog = EnemySpawnCatalog.Load();
+
+    public WaveDefinition WaveFor(RunMode mode, int stage)
+    {
+        if (mode == RunMode.Challenge) return Catalog.challenge.waves[stage - 1];
+        if (mode == RunMode.Mission) return MissionRules.Wave(stage);
+        int total = EnemyCountForStage(stage);
+        int melee = MeleeCountForStage(stage, total);
+        return new WaveDefinition { melee = melee, ranged = total - melee };
+    }
+
+    public EnemyAI ConfigureRole(GameObject instance, EncounterRole role, bool coop, System.Action<EncounterRole> summon)
+    {
+        var definition = Catalog.Get(role);
+        var ai = EnsureSpawnedEnemyComponents(instance, definition.Type);
+        ConfigureEnemy(ai);
+        var health = ai.GetComponent<EnemyHealth>();
+        health.currentHealth = health.maxHealth = definition.health * (coop ? Catalog.challenge.coopHealthScale : 1f);
+        health.regenPerSecond = 0;
+        ai.meleeMoveSpeed = ai.rangedMoveSpeed = definition.speed;
+        ai.GetComponent<NavMeshAgent>().speed = definition.speed;
+        var combat = ai.GetComponent<EnemyCombat>();
+        combat.meleeDamage = combat.rangedDamage = definition.damage;
+        if (role != EncounterRole.Melee && role != EncounterRole.Ranged)
+            SpecialEnemy.Configure(ai, role, summon);
+        return ai;
+    }
+
+    public void TrackNetworkEnemy(EnemyHealth health)
+    {
+        aliveEnemies.Add(health);
+        health.Died += ForgetNetworkEnemy;
+    }
+
+    private void ForgetNetworkEnemy(EnemyHealth health)
+    {
+        health.Died -= ForgetNetworkEnemy;
+        aliveEnemies.Remove(health);
+    }
 
     public int CurrentStage => currentStage;
     public float CoopStageDelay => nextStageDelay;
     public float CoopInvulnerability => stageStartInvulnerabilityDuration;
 
     // Reuse the solo tuning and NavMesh sampler without starting the solo run/UI.
+    internal GameObject Arena => arena;
+    private GameObject arena;
+
+    internal bool PrepareArena()
+    {
+        if (arena == null) arena = WardenArena.Create();
+        return arena != null;
+    }
+
     public void PrepareCoopStage(int stage, Transform anchor)
     {
         currentStage = stage;
         player = anchor;
-        RebuildSpawnMesh();
+        if (arena == null) RebuildSpawnMesh();
     }
 
     public bool TryCoopSpawn(Transform[] players, out Vector3 position)
@@ -118,6 +175,15 @@ public class StageManager : MonoBehaviour
     {
         if (startOnAwake)
         {
+            Mode = RunSelection.Selected;
+            if (Mode != RunMode.Survival && (Catalog == null || Catalog.Validate() != null))
+            {
+                Debug.LogError(Catalog == null ? "Missing encounter catalog." : Catalog.Validate());
+                return;
+            }
+            startedAt = Time.time;
+            if (Application.isEditor && Mode == RunMode.Challenge) currentStage = Mathf.Clamp(RunSelection.PreviewWave, 1, 5) - 1;
+            if (Mode == RunMode.Mission) gameObject.AddComponent<SoloMission>().Initialize(this, player);
             BeginNextStage();
         }
     }
@@ -132,11 +198,154 @@ public class StageManager : MonoBehaviour
         PlayerMelee melee = player != null ? player.GetComponent<PlayerMelee>() : null;
         if (melee != null) melee.CancelAttack();
         PlayerHealth playerHealth = player != null ? player.GetComponent<PlayerHealth>() : null;
-        if (playerHealth != null) playerHealth.GrantInvulnerability(stageStartInvulnerabilityDuration);
+        bool arrival = WardenArena.IsFinale(Mode, currentStage);
+        if (arrival)
+        {
+            if (!PrepareArena()) { Finish(false, "Could not load chapel court."); return; }
+            player.GetComponent<ThirdPersonMotor>().EnterCourt();
+            WardenArrival.Play(arena, Time.timeAsDouble + WardenArena.IntroSeconds);
+        }
+        if (playerHealth != null) playerHealth.GrantInvulnerability(stageStartInvulnerabilityDuration +
+            (arrival ? WardenArena.IntroSeconds : 0));
 
-        int enemyCount = EnemyCountForStage(currentStage);
-        SpawnStage(enemyCount);
+        if (Mode == RunMode.Survival)
+            SpawnStage(Debug.isDebugBuild && RunSelection.StressCount > 0 ? RunSelection.StressCount : EnemyCountForStage(currentStage));
+        else
+            StartCoroutine(SpawnEncounter(WaveFor(Mode, currentStage)));
+        if (Debug.isDebugBuild && RunSelection.Invincible && playerHealth != null) playerHealth.GrantInvulnerability(3600);
+        if (Mode == RunMode.Mission) GetComponent<SoloMission>().Begin(currentStage);
         RefreshUI();
+    }
+
+    private IEnumerator SpawnEncounter(WaveDefinition wave)
+    {
+        if (arena == null) RebuildSpawnMesh();
+        var roles = wave.Roster(false);
+        pendingSpawns = roles.Length;
+        foreach (var role in roles)
+        {
+            if (!SpawnRole(role)) { Finish(false, "No safe spawn location"); yield break; }
+            pendingSpawns--;
+            RefreshUI();
+            if (pendingSpawns > 0 && wave.spawnInterval > 0) yield return new WaitForSeconds(wave.spawnInterval);
+            if (finished) yield break;
+        }
+    }
+
+    public bool SpawnRole(EncounterRole role)
+    {
+        if (finished || !startOnAwake) return false;
+        if (role == EncounterRole.Boss && arena != null)
+            return SpawnRoleAt(role, WardenArena.BossSpawn, WardenArena.BossFacing);
+        if (!TryFindSpawnPosition(out var position)) return false;
+        return SpawnRoleAt(role, position, Quaternion.Euler(0, Random.Range(0, 360), 0));
+    }
+
+    private bool SpawnRoleAt(EncounterRole role, Vector3 position, Quaternion facing)
+    {
+        var instance = Instantiate(Catalog.Get(role).soloPrefab, position, facing);
+        var ai = ConfigureRole(instance, role, false, Summon);
+        var health = ai.GetComponent<EnemyHealth>();
+        if (role == EncounterRole.Boss)
+        {
+            boss = health;
+            if (arena != null) ai.Special.BeginArrival(Time.timeAsDouble + WardenArena.IntroSeconds);
+        }
+        aliveEnemies.Add(health);
+        health.Died += HandleEnemyDied;
+        return true;
+    }
+
+    private void Summon(EncounterRole role)
+    {
+        if (finished || !TryReinforcement(boss, null, role, out var position, out var facing)) return;
+        SpawnRoleAt(role, position, facing);
+        RefreshUI();
+    }
+
+    // Solo and the co-op server share placement and the one-per-role limit.
+    public bool TryReinforcement(EnemyHealth leader, Transform[] teammates, EncounterRole role,
+        out Vector3 position, out Quaternion facing)
+    {
+        position = default;
+        facing = Quaternion.identity;
+        if (leader == null || leader.IsDead || player == null) return false;
+        foreach (var enemy in aliveEnemies)
+            if (enemy != null && !enemy.IsDead && enemy.TryGetComponent<SpecialEnemy>(out var special) && special.Role == role)
+                return false;
+
+        var center = leader.transform.position;
+        if (!NavMesh.SamplePosition(center, out var origin, 2f, NavMesh.AllAreas)) return false;
+        var path = new NavMeshPath();
+        Transform target = leader.GetComponent<EnemyAI>().player;
+        if (target == null) target = player;
+        Vector3 forward = Vector3.ProjectOnPlane(center - target.position, Vector3.up).normalized;
+        if (forward == Vector3.zero) forward = -leader.transform.forward;
+        float best = float.NegativeInfinity;
+        for (int i = 0; i < 32; i++)
+        {
+            Vector3 direction = Quaternion.Euler(0, 25f + i * 137.5f, 0) * forward;
+            float radius = 9f + i % 4;
+            if (!NavMesh.SamplePosition(center + direction * radius, out var hit, 1.5f, NavMesh.AllAreas)) continue;
+            Vector3 point = hit.position;
+            if (HorizontalDistanceSquared(point, player.position) < 64f) continue;
+            bool crowded = false;
+            if (teammates != null)
+                foreach (var other in teammates)
+                    if (other != null && HorizontalDistanceSquared(point, other.position) < 64f) crowded = true;
+            foreach (var enemy in aliveEnemies)
+                if (enemy != null && !enemy.IsDead && HorizontalDistanceSquared(point, enemy.transform.position) < 9f)
+                    crowded = true;
+            if (crowded || !NavMesh.CalculatePath(origin.position, point, NavMesh.AllAreas, path) ||
+                path.status != NavMeshPathStatus.PathComplete) continue;
+            Vector3 towardSpawn = Vector3.ProjectOnPlane(point - target.position, Vector3.up).normalized;
+            // Favor visible flanks on the boss side so the player can see the new threat.
+            bool visible = !Physics.Linecast(point + Vector3.up, target.position + Vector3.up, out var obstruction,
+                ~0, QueryTriggerInteraction.Ignore) || obstruction.transform.IsChildOf(target);
+            float score = Vector3.Dot(forward, towardSpawn) + (visible ? 1f : 0f);
+            if (score <= best) continue;
+            best = score;
+            position = point;
+            facing = Quaternion.LookRotation(-towardSpawn);
+            if (score >= 1.75f) break;
+        }
+        return !float.IsNegativeInfinity(best);
+    }
+
+    private void Finish(bool victory, string reason)
+    {
+        if (finished) return;
+        finished = true;
+        startingNextStage = true;
+        foreach (var enemy in aliveEnemies)
+            if (enemy != null) { enemy.Died -= HandleEnemyDied; enemy.gameObject.SetActive(false); Destroy(enemy.gameObject); }
+        aliveEnemies.Clear();
+        StartCoroutine(ShowResult(victory, reason));
+    }
+
+    private IEnumerator ShowResult(bool victory, string reason)
+    {
+        // Let the damage and score callbacks finish, including a simultaneous player death.
+        yield return null;
+        if (player == null || player.GetComponent<PlayerHealth>().IsDead) yield break;
+        float elapsed = Time.time - startedAt;
+        if (victory && arena != null && WardenCourtEffects.Current != null)
+        {
+            player.GetComponent<PlayerHealth>().GrantInvulnerability(WardenArena.DefeatSeconds);
+            WardenArrival.PlayDefeat(arena, Time.timeAsDouble + WardenArena.DefeatSeconds);
+            while (WardenArrival.Playing) yield return null;
+        }
+        var hud = FindAnyObjectByType<PlayerHUD>();
+        if (hud != null) hud.EndEncounter(victory, reason, elapsed);
+    }
+
+    public void MissionComplete(bool success)
+    {
+        if (finished || Mode != RunMode.Mission) return;
+        if (!success || currentStage == MissionRules.LastStage)
+            Finish(success, success ? "EXTRACTED" : "TIME EXPIRED");
+        else if (!startingNextStage && pendingSpawns == 0 && aliveEnemies.Count == 0)
+            StartCoroutine(StartNextStageAfterDelay());
     }
 
     private void SpawnStage(int enemyCount)
@@ -217,7 +426,8 @@ public class StageManager : MonoBehaviour
             }
         }
         GameObject[] objects = GetEnemyPrefabObjects();
-        if (objects == null) return null;
+        if (objects == null || objects.Length == 0)
+            return Catalog != null ? Catalog.Get(type == EnemyType.Ranged ? EncounterRole.Ranged : EncounterRole.Melee)?.soloPrefab : null;
         eligible = 0;
         foreach (GameObject candidate in objects)
             if (candidate != null && InferEnemyType(candidate) == type) eligible++;
@@ -482,6 +692,13 @@ public class StageManager : MonoBehaviour
         if (!aliveEnemies.Remove(enemy)) return;
         RefreshUI();
 
+        if (finished || pendingSpawns > 0) return;
+        if (Mode == RunMode.Mission) return;
+        if (Mode == RunMode.Challenge && enemy == boss)
+        {
+            Finish(true, "CHALLENGE CLEAR");
+            return;
+        }
         if (aliveEnemies.Count == 0 && !startingNextStage)
         {
             StartCoroutine(StartNextStageAfterDelay());
@@ -495,6 +712,8 @@ public class StageManager : MonoBehaviour
         yield return new WaitForSeconds(nextStageDelay);
         PlayerHealth health = player != null ? player.GetComponent<PlayerHealth>() : null;
         if (player == null || (health != null && health.IsDead)) yield break;
+        if (health != null && Mode == RunMode.Challenge)
+            health.Heal(WaveFor(Mode, currentStage).ClearHeal(health.MaxHealth));
         PlayerSkills skills = player.GetComponent<PlayerSkills>();
         if (skills == null) skills = player.gameObject.AddComponent<PlayerSkills>();
         if (skillSelection == null)
@@ -510,7 +729,7 @@ public class StageManager : MonoBehaviour
     {
         if (statusUI != null)
         {
-            statusUI.SetStageStatus(currentStage, aliveEnemies.Count, startingNextStage);
+            statusUI.SetStageStatus(currentStage, aliveEnemies.Count + pendingSpawns, startingNextStage);
         }
     }
 

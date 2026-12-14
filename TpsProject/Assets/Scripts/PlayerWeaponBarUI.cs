@@ -66,7 +66,7 @@ public class PlayerWeaponBarUI : MonoBehaviour
     private void LateUpdate()
     {
         if (canvas == null || loadout == null || shooter == null) return;
-        canvas.enabled = isActiveAndEnabled && loadout.isActiveAndEnabled && (health == null || !health.IsDead);
+        canvas.enabled = isActiveAndEnabled && !WardenArrival.Playing && loadout.isActiveAndEnabled && (health == null || !health.IsDead);
         if (!canvas.enabled) return;
         Rect safe = Screen.safeArea;
         float scale = Mathf.Min(1f, Mathf.Max(0.1f, (safe.width - 24f) / 328f));

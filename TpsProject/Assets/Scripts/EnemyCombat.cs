@@ -57,6 +57,7 @@ public class EnemyCombat : MonoBehaviour
     private EnemyHealth health;
     private WeaponVFX weaponVFX;
     private AudioSource fireAudioSource;
+    private RaycastHit[] shotHits;
 
     private void Awake()
     {
@@ -204,7 +205,7 @@ public class EnemyCombat : MonoBehaviour
             {
                 if (weaponVFX == null) weaponVFX = GetComponentInChildren<WeaponVFX>();
                 if (weaponVFX == null) weaponVFX = gameObject.AddComponent<WeaponVFX>();
-                weaponVFX.PlayMuzzleFlash();
+                weaponVFX.PlayMuzzleFlash(origin, dir);
                 weaponVFX.PlayTracer(origin, hitSomething ? hit.point : origin + dir * rangedRange, tracerColor);
             }
 
@@ -229,19 +230,8 @@ public class EnemyCombat : MonoBehaviour
 
     private bool TryGetShotHit(Ray ray, out RaycastHit closestHit)
     {
-        closestHit = default;
-        float closestDistance = float.PositiveInfinity;
-        RaycastHit[] hits = Physics.RaycastAll(ray, rangedRange, hitMask, triggerInteraction);
-
-        // Ignore only this shooter's colliders; walls and other actors still block shots.
-        foreach (RaycastHit hit in hits)
-        {
-            if (IsSelfTransform(hit.collider.transform) || hit.distance >= closestDistance) continue;
-            closestHit = hit;
-            closestDistance = hit.distance;
-        }
-
-        return closestDistance < float.PositiveInfinity;
+        return EnemyPerception.TryNearestHit(ray, rangedRange, hitMask, triggerInteraction,
+            self, ref shotHits, out closestHit);
     }
 
     private void OnDisable()
@@ -312,9 +302,4 @@ public class EnemyCombat : MonoBehaviour
         return finalDir.normalized;
     }
 
-    private bool IsSelfTransform(Transform hitTransform)
-    {
-        if (hitTransform == null || self == null) return false;
-        return hitTransform == self || hitTransform.IsChildOf(self);
-    }
 }

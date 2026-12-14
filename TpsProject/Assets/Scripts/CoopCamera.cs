@@ -33,6 +33,7 @@ public class CoopCamera : MonoBehaviour
         if (phase != previousPhase)
         {
             previousPhase = phase;
+            if (phase == CoopMatchPhase.BossArrival) { Yaw = 0; pitch = 7; }
             MenuOpen = false;
             Cursor.lockState = phase == CoopMatchPhase.Fighting ? CursorLockMode.Locked : CursorLockMode.None;
             Cursor.visible = Cursor.lockState != CursorLockMode.Locked;
@@ -46,7 +47,7 @@ public class CoopCamera : MonoBehaviour
             Cursor.visible = Cursor.lockState != CursorLockMode.Locked;
         }
         CoopPlayer target = owner;
-        if (owner.Health.Value <= 0 && CoopMatchController.Instance != null)
+        if (owner.Health.Value <= 0 && !owner.Downed && CoopMatchController.Instance != null)
             foreach (var player in CoopMatchController.Instance.Players)
                 if (player != owner && player.Health.Value > 0) { target = player; break; }
         if (phase == CoopMatchPhase.Fighting && Cursor.lockState == CursorLockMode.Locked)

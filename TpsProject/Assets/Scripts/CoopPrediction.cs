@@ -19,8 +19,13 @@ public sealed class CoopPrediction
     public Vector3 Position => state.Position;
     public Vector3 PresentationPosition => state.Position + visualOffset;
     public float MoveSpeed { get; private set; }
+    public bool Dodging => state.Dodging;
     public int Pending => history.Count;
     public uint Acknowledged => acknowledged;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+    public int Corrections { get; private set; }
+    public float LastCorrection { get; private set; }
+#endif
     public bool Fresh => initialized && Time.realtimeSinceStartupAsDouble - lastProgress <= AckTimeout;
 
     public CoopPrediction(CoopPlayer player, CharacterController source)
@@ -70,13 +75,15 @@ public sealed class CoopPrediction
         if (history.Count >= HistoryLimit) { initialized = false; history.Clear(); return; }
         history.Add(command);
         body.transform.SetPositionAndRotation(state.Position, state.Rotation);
-        MoveSpeed = CoopMovement.Simulate(body, ref state, command, owner.Health.Value > 0, owner.CanAct && Fresh);
+        MoveSpeed = CoopMovement.Simulate(body, ref state, command, owner.Health.Value > 0, owner.CanAct && Fresh,
+            owner.Skills.MovementScale);
     }
 
     public void Reconcile(CoopMovementSnapshot snapshot)
     {
         if (snapshot.Epoch != epoch || (tick != 0 && !CoopControl.Newer(snapshot.Tick, tick))) return;
         bool first = !initialized;
+        Vector3 predicted = state.Position;
         Vector3 before = PresentationPosition;
         Quaternion beforeRotation = visualRotation * state.Rotation;
         if (first || CoopControl.Newer(snapshot.Acknowledged, acknowledged)) lastProgress = Time.realtimeSinceStartupAsDouble;
@@ -85,8 +92,14 @@ public sealed class CoopPrediction
         if (!Fresh) history.Clear();
         Restore(snapshot.State);
         foreach (var command in history)
-            MoveSpeed = CoopMovement.Simulate(body, ref state, command, owner.Health.Value > 0, owner.CanAct);
+            MoveSpeed = CoopMovement.Simulate(body, ref state, command, owner.Health.Value > 0, owner.CanAct,
+                owner.Skills.MovementScale);
         Vector3 correction = before - state.Position;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        // Compare the replay result with the previous simulation, excluding visual smoothing.
+        float error = Vector3.Distance(predicted, state.Position);
+        if (!first && error >= 0.01f) { Corrections++; LastCorrection = error; }
+#endif
         bool snap = first || correction.sqrMagnitude > 4 || !owner.CanAct;
         visualOffset = snap ? Vector3.zero : Vector3.ClampMagnitude(correction, 0.5f);
         visualRotation = snap ? Quaternion.identity : beforeRotation * Quaternion.Inverse(state.Rotation);

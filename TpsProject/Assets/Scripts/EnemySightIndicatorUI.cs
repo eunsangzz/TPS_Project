@@ -28,15 +28,15 @@ public class EnemySightIndicatorUI : MonoBehaviour
     {
         visibleThisFrame.Clear();
 
-        if (targetCamera != null && indicatorRoot != null)
+        if (!WardenArrival.Playing && targetCamera != null && indicatorRoot != null)
         {
-            EnemyPerception[] perceptions = FindObjectsByType<EnemyPerception>(FindObjectsSortMode.None);
-            foreach (EnemyPerception perception in perceptions)
+            var enemies = EnemyAI.Active;
+            for (int i = 0; i < enemies.Count; i++)
             {
-                if (perception == null || !perception.isActiveAndEnabled) continue;
-
-                EnemyAI enemy = perception.GetComponent<EnemyAI>();
+                EnemyAI enemy = enemies[i];
                 if (enemy == null || !enemy.CanCurrentlySeePlayer) continue;
+                var perception = enemy.Perception;
+                if (perception == null || !perception.isActiveAndEnabled) continue;
 
                 visibleThisFrame.Add(perception);
                 RectTransform indicator = GetOrCreateIndicator(perception);

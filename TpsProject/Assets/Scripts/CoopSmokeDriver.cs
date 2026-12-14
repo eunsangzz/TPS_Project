@@ -321,7 +321,18 @@ public class CoopSmokeDriver : MonoBehaviour
         int oldAmmo = player.Ammo.Value, oldReserve = player.Reserve.Value;
         double oldDeadline = match.SelectionDeadline.Value;
         match.Phase.Value = CoopMatchPhase.SkillSelection;
+        skills.ClearEffects();
         skills.State.Value = default;
+        match.SelectionDeadline.Value = player.NetworkManager.ServerTime.Time + 30;
+        skills.BeginSelection(match.Wave.Value);
+        var original = skills.Offer.Value;
+        skills.RequestReroll();
+        var replacement = skills.Offer.Value;
+        Require(replacement.Rerolled && replacement.First != original.First && replacement.Choices.Distinct().Count() == 3,
+            "Server did not replace the first card with a valid reroll.");
+        typeof(CoopPlayerSkills).GetMethod("RerollRpc", Private).Invoke(skills, new object[] { match.Wave.Value });
+        typeof(CoopPlayerSkills).GetMethod("ChooseRpc", Private).Invoke(skills, new object[] { match.Wave.Value, 0, false });
+        Require(skills.Offer.Value.Equals(replacement) && !skills.Selected.Value, "Duplicate reroll or stale choice accepted.");
         player.Health.Value = 50;
         player.MaxHealth.Value = 100;
         void Pick(PlayerSkill skill)
@@ -352,13 +363,14 @@ public class CoopSmokeDriver : MonoBehaviour
         Require(player.Ammo.Value == player.rifle.GetStats(3).MagazineSize && player.RifleStats.FireRate == player.rifle.GetStats(3).FireRate, "Rifle upgrade did not affect ammunition/fire rate.");
         skills.BeginSelection(match.Wave.Value);
         match.SelectionDeadline.Value = player.NetworkManager.ServerTime.Time - 1;
-        typeof(CoopPlayerSkills).GetMethod("ChooseRpc", Private).Invoke(skills, new object[] { match.Wave.Value, 0 });
-        Require(!skills.Selected.Value, "Late client selection accepted.");
+        skills.RequestReroll();
+        typeof(CoopPlayerSkills).GetMethod("ChooseRpc", Private).Invoke(skills, new object[] { match.Wave.Value, 0, false });
+        Require(!skills.Selected.Value && !skills.Offer.Value.Rerolled, "Late client selection or reroll accepted.");
         Require(skills.TryChoose(match.Wave.Value, 0) && !skills.TryChoose(match.Wave.Value, 0), "Timeout/double selection was not idempotent.");
         match.Phase.Value = CoopMatchPhase.Fighting;
         player.Health.Value = 50;
         Vector3 origin = new Vector3(0, 1000, 0);
-        var targets = new EnemyHealth[3];
+        var targets = new EnemyHealth[4];
         for (int i = 0; i < targets.Length; i++)
         {
             var root = new GameObject("SkillDamageFixture", typeof(BoxCollider), typeof(EnemyHealth));
@@ -372,8 +384,15 @@ public class CoopSmokeDriver : MonoBehaviour
         float damage = player.RifleStats.Damage;
         var trace = typeof(CoopPlayer).GetMethod("DamageTrace", Private);
         trace.Invoke(player, new object[] { origin, Vector3.forward, 20f, damage, new CoopLagCompensation.Hit() });
-        Require(targets[0].currentHealth == 1000 - damage && targets[1].currentHealth == 1000 - damage * 0.5f && targets[2].currentHealth == 1000, "Piercing damage, collider deduplication, or target limit incorrect.");
+        Require(targets[0].currentHealth == 1000 - damage && targets[1].currentHealth == 1000 - damage * 0.5f &&
+            targets[2].currentHealth == 1000 - damage * 0.5f && targets[3].currentHealth == 1000,
+            "Enhanced piercing damage, collider deduplication, or target limit incorrect.");
         Require(player.Health.Value == 52, "Life steal was applied more than once per attack.");
+        player.Health.Value = player.MaxHealth.Value - 1;
+        skills.OnAttackHit();
+        Require(player.Health.Value == player.MaxHealth.Value && skills.Shield == 1 && skills.AbsorbDamage(2) == 1 && skills.Shield == 0,
+            "Coop overheal failed to convert only excess healing into shield.");
+        player.Health.Value = 52;
         var wall = new GameObject("SkillWallFixture", typeof(BoxCollider));
         wall.transform.position = origin + Vector3.forward * 4.5f;
         Physics.SyncTransforms();

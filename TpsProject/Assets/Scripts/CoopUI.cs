@@ -10,10 +10,17 @@ public class CoopUI : MonoBehaviour
     private GameObject menu;
     private GameObject hud;
     private TextMeshProUGUI status;
+    private TextMeshProUGUI roomTitle;
     private TextMeshProUGUI code;
     private TextMeshProUGUI health;
     private TextMeshProUGUI wave;
     private TextMeshProUGUI crosshair;
+    private TextMeshProUGUI support, downMarker, ownPing, teamPing;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+    private TextMeshProUGUI network;
+    private bool networkVisible;
+    private float nextNetworkRefresh;
+#endif
     private TMP_InputField input;
     private Button create;
     private Button join;
@@ -37,9 +44,10 @@ public class CoopUI : MonoBehaviour
         var scaler = canvasObject.GetComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(1280, 720);
+        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
         GameUIInput.EnsureEventSystem(transform);
         menu = Panel("RoomMenu", canvasObject.transform, new Color(0.035f, 0.055f, 0.075f, 1));
-        Label(menu.transform, "2 PLAYER CO-OP", 34, new Vector2(0, 285), new Vector2(780, 55));
+        roomTitle = Label(menu.transform, "", 34, new Vector2(0, 285), new Vector2(780, 55));
         directMode = CoopLaunch.ShowDirectMode && GameSession.Instance?.AuthClient?.IsSignedIn != true;
         mode = Button(menu.transform, "MODE: RELAY", new Vector2(0, 220), () => directMode = !directMode);
         mode.gameObject.SetActive(CoopLaunch.ShowDirectMode);
@@ -74,8 +82,18 @@ public class CoopUI : MonoBehaviour
         back = Button(menu.transform, "BACK TO LOGIN", new Vector2(0, -215), () => CoopSessionController.Instance.CloseMenu());
         hud = Panel("MatchHUD", canvasObject.transform, Color.clear);
         hud.GetComponent<Image>().raycastTarget = false;
-        wave = Label(hud.transform, "", 23, new Vector2(0, 295), new Vector2(1050, 75));
-        health = Label(hud.transform, "", 23, new Vector2(0, -290), new Vector2(1100, 70));
+        wave = Label(hud.transform, "", 23, new Vector2(0, 310), new Vector2(1180, 75));
+        health = Label(hud.transform, "", 21, new Vector2(0, -295), new Vector2(1180, 70));
+        support = Label(hud.transform, "", 19, new Vector2(0, -250), new Vector2(1120, 35));
+        support.color = new Color(0.5f, 1, 0.9f);
+        downMarker = Label(hud.transform, "", 18, Vector2.zero, new Vector2(232, 50));
+        downMarker.color = new Color(1, 0.65f, 0.25f);
+        ownPing = Label(hud.transform, "", 16, Vector2.zero, new Vector2(228, 25));
+        teamPing = Label(hud.transform, "", 16, Vector2.zero, new Vector2(228, 25));
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        network = Label(hud.transform, "", 15, new Vector2(-453, 215), new Vector2(330, 92));
+        network.alignment = TextAlignmentOptions.MidlineLeft;
+#endif
         crosshair = Label(hud.transform, "+", 26, Vector2.zero, new Vector2(45, 45));
         hudLeave = Button(hud.transform, "LEAVE MATCH", new Vector2(0, -210), () => CoopSessionController.Instance.Leave());
     }
@@ -86,10 +104,11 @@ public class CoopUI : MonoBehaviour
         var match = CoopMatchController.Instance;
         bool playing = match != null && match.IsSpawned;
         menu.SetActive(session.Visible && !playing);
-        hud.SetActive(session.Visible && playing);
+        hud.SetActive(session.Visible && playing && !WardenArrival.Playing);
         if (!session.Visible) return;
         if (!playing)
         {
+            roomTitle.text = $"2 PLAYER CO-OP    /    {session.Mode.ToString().ToUpperInvariant()}";
             if (session.Listening || session.Busy) directMode = session.Direct;
             bool idle = !session.Busy && !session.Listening;
             mode.interactable = idle;
@@ -117,25 +136,125 @@ public class CoopUI : MonoBehaviour
         }
         var player = CoopPlayer.Local;
         bool ended = match.Phase.Value == CoopMatchPhase.GameOver;
-        string phase = ended ? match.Result.Value.ToString() : match.Phase.Value == CoopMatchPhase.Intermission ? "WAVE CLEAR - NEXT WAVE" : match.Phase.Value == CoopMatchPhase.Loading ? "WAITING FOR PLAYERS" : "";
-        wave.text = $"WAVE {match.Wave.Value}    ENEMIES {match.Enemies.Value}    TEAM SCORE {match.Score.Value}\n{phase}";
+        string phase = ended ? match.Result.Value.ToString() : match.Phase.Value == CoopMatchPhase.Loading ? "WAITING FOR PLAYERS" : "";
+        if (match.Phase.Value == CoopMatchPhase.Intermission)
+        {
+            int remaining = Mathf.CeilToInt((float)System.Math.Max(0, match.NextWave.Value - match.NetworkManager.ServerTime.Time));
+            phase = $"WAVE CLEAR    NEXT WAVE IN {remaining}s";
+        }
+        string modeName = match.Mode.Value.ToString().ToUpperInvariant();
+        wave.text = $"{modeName}    WAVE {match.Wave.Value}    ENEMIES {match.Enemies.Value}    TEAM SCORE {match.Score.Value}\n{phase}";
         if (match.Phase.Value == CoopMatchPhase.SkillSelection)
         {
             int ready = 0;
             foreach (var member in match.Players) if (member.Skills.Selected.Value) ready++;
             int seconds = Mathf.CeilToInt((float)System.Math.Max(0, match.SelectionDeadline.Value - match.NetworkManager.ServerTime.Time));
-            wave.text = $"WAVE {match.Wave.Value} CLEAR    UPGRADES {ready}/2    {seconds}s\n{(player != null && player.Skills.Selected.Value ? "SELECTED - WAITING FOR TEAMMATE" : "CHOOSE YOUR UPGRADE")}";
+            wave.text = $"{modeName}    WAVE {match.Wave.Value} CLEAR    UPGRADES {ready}/2    {seconds}s\n{(player != null && player.Skills.Selected.Value ? "SELECTED - WAITING FOR TEAMMATE" : "CHOOSE YOUR UPGRADE")}";
         }
-        if (player != null)
+        if (player != null && player.IsSpawned)
         {
-            float teammateHp = 0;
-            float teammateMax = 100;
-            foreach (var other in match.Players) if (other != player) { teammateHp = other.Health.Value; teammateMax = other.MaxHealth.Value; }
-            health.text = player.Health.Value <= 0 ? "SPECTATING - REVIVE NEXT WAVE    TAB: RECORD" : $"HP {player.Health.Value:0}/{player.MaxHealth.Value:0}    AMMO {player.DisplayAmmo}/{player.Reserve.Value}    TEAMMATE {teammateHp:0}/{teammateMax:0}    {(player.Reloading.Value ? "RELOADING" : "ESC: MENU / TAB: RECORD")}";
+            UpdateTeam(player, match);
             health.color = Time.unscaledTime - player.LastHitTime < 0.3f ? new Color(1, 0.25f, 0.2f) : Color.white;
         }
-        crosshair.gameObject.SetActive(player != null && player.CanAct && Cursor.lockState == CursorLockMode.Locked);
+        else
+        {
+            health.text = support.text = downMarker.text = ownPing.text = teamPing.text = "";
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            network.text = "";
+#endif
+        }
+        crosshair.gameObject.SetActive(player != null && player.CanAct && !player.HandsBusy && Cursor.lockState == CursorLockMode.Locked);
         hudLeave.gameObject.SetActive(ended || (player != null && player.View != null && player.View.MenuOpen));
+    }
+
+    private void UpdateTeam(CoopPlayer player, CoopMatchController match)
+    {
+        var other = player.Teammate;
+        double now = match.NetworkManager.ServerTime.Time;
+        bool fighting = match.Fighting && player.View != null && !player.View.MenuOpen;
+        int Seconds(double deadline) => Mathf.CeilToInt((float)System.Math.Max(0, deadline - now));
+        int RescuePercent(CoopPlayer helper) => Mathf.Clamp((int)(100 * (1 - (helper.RescueDeadline.Value - now) / CoopPlayer.RescueDuration)), 0, 100);
+        downMarker.text = "";
+        support.text = "";
+        if (match.Phase.Value == CoopMatchPhase.GameOver)
+        {
+            var stats = player.CombatStats;
+            health.text = $"DOWNS {stats.Downs}     REVIVES {stats.Revives}     BOSS DMG {stats.BossDamage:0}     TAB: RECORD";
+        }
+        else if (player.Downed)
+        {
+            health.text = $"DOWNED    {Seconds(player.DownDeadline.Value)}s    WAIT FOR YOUR TEAMMATE";
+            if (other != null && other.RescueDeadline.Value > 0) support.text = $"BEING REVIVED    {RescuePercent(other)}%";
+        }
+        else if (player.Health.Value <= 0) health.text = "SPECTATING - REVIVE NEXT WAVE    TAB: RECORD";
+        else
+        {
+            string shield = player.Skills.Shield > 0 ? $"   SHIELD {player.Skills.Shield:0}" : "";
+            string teammate = other == null ? "--" : other.Downed ? $"DOWN {Seconds(other.DownDeadline.Value)}s" :
+                other.Health.Value <= 0 ? "OUT" : $"{other.Health.Value:0}/{other.MaxHealth.Value:0}";
+            health.text = $"HP {player.Health.Value:0}/{player.MaxHealth.Value:0}{shield}    AMMO {player.DisplayAmmo}/{player.Reserve.Value}    TEAMMATE {teammate}    {(player.Reloading.Value ? "RELOADING" : "ESC: MENU / TAB: RECORD")}";
+            if (fighting && other != null && other.Downed)
+            {
+                Mark(downMarker, player.View.Camera, other.PresentationPosition + Vector3.up,
+                    $"DOWN {Seconds(other.DownDeadline.Value)}s", 0);
+                support.text = player.RescueDeadline.Value > 0 ? $"REVIVING    {RescuePercent(player)}%    KEEP HOLDING E" :
+                    player.CanReach(other) ? "STAND STILL AND HOLD E FOR 3s TO REVIVE" : "MOVE WITHIN 2.5m OF YOUR TEAMMATE WITH A CLEAR VIEW";
+            }
+            else if (fighting)
+            {
+                float speed = player.Skills.MovementScale, healing = player.Skills.HealingScale;
+                string effects = speed > 1 ? $"     SPEED +{(speed - 1) * 100:0}%" : "";
+                if (healing > 1) effects += $"     HEAL +{(healing - 1) * 100:0}%";
+                support.text = "SPACE: DODGE     /     MIDDLE MOUSE: PING" + effects;
+            }
+        }
+        ShowPing(ownPing, player, player, fighting, now);
+        ShowPing(teamPing, player, other, fighting, now);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        if (UnityEngine.InputSystem.Keyboard.current?.f3Key.wasPressedThisFrame == true)
+        {
+            networkVisible = !networkVisible;
+            network.text = "";
+            nextNetworkRefresh = 0;
+        }
+        if (networkVisible && Time.unscaledTime >= nextNetworkRefresh)
+        {
+            nextNetworkRefresh = Time.unscaledTime + 0.25f;
+            var manager = match.NetworkManager;
+            ulong id = manager.IsHost && other != null ? other.OwnerClientId : Unity.Netcode.NetworkManager.ServerClientId;
+            ulong rtt = manager.NetworkConfig.NetworkTransport.GetCurrentRtt(id);
+            network.text = $"{(manager.IsHost ? "HOST" : "CLIENT")}   RTT {rtt} ms    {manager.NetworkConfig.TickRate} Hz\n" +
+                $"TICK {manager.ServerTime.Tick}    PENDING {player.TestPendingInputs}\n" +
+                $"CORRECTIONS {player.Corrections}    LAST {player.LastCorrection:F2} m";
+        }
+#endif
+    }
+
+    private void ShowPing(TextMeshProUGUI label, CoopPlayer viewer, CoopPlayer sender, bool visible, double now)
+    {
+        if (!visible || sender == null || sender.Ping.Value.Until <= now) { label.text = ""; return; }
+        var ping = sender.Ping.Value;
+        label.color = ping.Type == CoopPingType.Location ? Color.cyan : new Color(1, 0.45f, 0.35f);
+        Mark(label, viewer.View.Camera, ping.Point, (sender == viewer ? "YOU " : "ALLY ") + ping.Type.ToString().ToUpperInvariant(),
+            sender == viewer ? 26 : -26);
+    }
+
+    private void Mark(TextMeshProUGUI label, Camera camera, Vector3 point, string caption, float offset)
+    {
+        Vector3 view = camera.WorldToViewportPoint(point);
+        var bounds = ((RectTransform)hud.transform).rect.size;
+        Vector2 pos = Vector2.Scale(new Vector2(view.x - 0.5f, view.y - 0.5f), bounds);
+        if (view.z <= 0) pos = pos.sqrMagnitude < 1 ? Vector2.down : -pos;
+        Vector2 edge = bounds * 0.5f - new Vector2(120, 162);
+        float scale = Mathf.Max(Mathf.Abs(pos.x) / edge.x, Mathf.Abs(pos.y) / edge.y);
+        if (view.z <= 0 || scale > 1)
+        {
+            pos /= scale;
+            if (Mathf.Abs(pos.x) >= edge.x - 0.1f) caption = pos.x > 0 ? caption + " >>" : "<< " + caption;
+            else caption = (pos.y > 0 ? "UP " : "BELOW ") + caption;
+        }
+        label.rectTransform.anchoredPosition = pos + Vector2.up * offset;
+        label.text = $"{caption}   {Vector3.Distance(CoopPlayer.Local.PresentationPosition, point):0}m";
     }
 
     private TMP_InputField Field(string name, Vector2 position, Vector2 size, string value, int limit)

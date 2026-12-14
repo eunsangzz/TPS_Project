@@ -126,8 +126,19 @@ public class ThirdPersonCamera : MonoBehaviour
         LockCursor(true);
     }
 
+    internal void FaceCourt()
+    {
+        CancelAimForDodge();
+        recoilPitch = recoilYaw = recoilPitchVel = recoilYawVel = 0;
+        currentDistance = defaultDistance;
+        yaw = 0;
+        pitch = 7;
+        transform.rotation = Quaternion.Euler(pitch, yaw, 0);
+    }
+
     private void Update()
     {
+        if (WardenArrival.Playing) return;
         ResolveReferences();
 
         if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)

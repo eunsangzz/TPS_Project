@@ -22,10 +22,19 @@ public class PlayerSkills : MonoBehaviour
     public string RunId { get; } = System.Guid.NewGuid().ToString("N");
     public int SelectionCount { get; private set; }
     private int nextStageAmmo;
-    public float LifeStealHealing => Level(PlayerSkill.LifeSteal) == 0 ? 0f : 0.5f + 0.5f * Level(PlayerSkill.LifeSteal);
+    private OverhealShield shield;
+    private PlayerBoosts boosts;
+    public float Shield => shield.Remaining(Time.timeAsDouble);
+    public float MovementScale => boosts.MovementScale(Time.timeAsDouble);
+    public float HealingScale => boosts.HealingScale(Time.timeAsDouble);
+    public SkillSynergy Synergies { get; private set; }
+    public string SynergySummary { get; private set; } = string.Empty;
+    public float LifeStealHealing => SkillGrowth.HealPerHit(Level(PlayerSkill.LifeSteal)) * HealingScale;
     public float MeleeDamageMultiplier => 1f + 0.25f * Level(PlayerSkill.HeavyStrike);
     public float MeleeReachMultiplier => 1f + 0.2f * Level(PlayerSkill.WideSwing);
     public bool HasPiercing => Level(PlayerSkill.PiercingRounds) > 0;
+    public int RifleTargetLimit => SkillGrowth.RifleTargets(HasPiercing, Level(PlayerSkill.RifleUpgrade));
+    public bool HasShockwave => (Synergies & SkillSynergy.Shockwave) != 0;
     public int AmmoPerMeleeKill => 3 * Level(PlayerSkill.AmmoRecovery);
 
     public int Level(PlayerSkill skill) => skill switch
@@ -56,6 +65,8 @@ public class PlayerSkills : MonoBehaviour
         else if (skill == PlayerSkill.ShotgunUnlock) shotgunUnlocked = true;
         else if (skill == PlayerSkill.SniperUnlock) sniperUnlocked = true;
         SelectionCount++;
+        Synergies = SkillGrowth.Synergies(Level);
+        SynergySummary = SkillGrowth.Summary(Synergies);
         switch (skill)
         {
             case PlayerSkill.Toughness: health?.IncreaseMaxHealth(20f); break;
@@ -69,68 +80,29 @@ public class PlayerSkills : MonoBehaviour
         return true;
     }
 
-    public PlayerSkill[] RollOffers()
-    {
-        var offers = new List<PlayerSkill>();
-        // Offer one random locked weapon, leaving the other choices for upgrades/supplies.
-        var lockedWeapons = new List<PlayerSkill>();
-        if (!rifleUnlocked) lockedWeapons.Add(PlayerSkill.RifleUnlock);
-        if (!shotgunUnlocked) lockedWeapons.Add(PlayerSkill.ShotgunUnlock);
-        if (!sniperUnlocked) lockedWeapons.Add(PlayerSkill.SniperUnlock);
-        if (lockedWeapons.Count > 0)
-            offers.Add(lockedWeapons[Random.Range(0, lockedWeapons.Count)]);
+    public PlayerSkill[] RollOffers() => SkillGrowth.RollOffers(CanAcquire, weaponUpgradeOfferWeight, null);
 
-        var available = new List<PlayerSkill>();
-        for (int i = 0; i < levels.Length; i++)
-            if (IsPermanentUpgrade((PlayerSkill)i) && CanAcquire((PlayerSkill)i)) available.Add((PlayerSkill)i);
-        while (offers.Count < 3 && available.Count > 0)
+    private int offerStage = -1;
+    private PlayerSkill[] stageOffers;
+    public bool Rerolled { get; private set; }
+
+    public PlayerSkill[] OffersForStage(int stage)
+    {
+        if (stageOffers == null || offerStage != stage)
         {
-            int selected = PickWeightedUpgrade(available);
-            offers.Add(available[selected]);
-            available.RemoveAt(selected);
+            offerStage = stage;
+            stageOffers = RollOffers();
+            Rerolled = false;
         }
-        // Repeatable supplies keep three distinct choices after permanent upgrades are capped.
-        if (offers.Count < 3)
-        {
-            var supplies = new List<PlayerSkill> { PlayerSkill.FirstAid, PlayerSkill.Vitality, PlayerSkill.Supply };
-            Shuffle(supplies);
-            foreach (PlayerSkill supply in supplies)
-            {
-                if (offers.Count == 3) break;
-                if (!offers.Contains(supply)) offers.Add(supply);
-            }
-        }
-        Shuffle(offers);
-        return offers.ToArray();
+        return stageOffers;
     }
 
-    private int PickWeightedUpgrade(List<PlayerSkill> available)
+    public bool TryReroll(int stage)
     {
-        float totalWeight = 0f;
-        foreach (PlayerSkill skill in available) totalWeight += OfferWeight(skill);
-        float roll = Random.value * totalWeight;
-        for (int i = 0; i < available.Count; i++)
-        {
-            roll -= OfferWeight(available[i]);
-            if (roll < 0f) return i;
-        }
-        return available.Count - 1;
-    }
-
-    private float OfferWeight(PlayerSkill skill) => skill switch
-    {
-        PlayerSkill.RifleUpgrade or PlayerSkill.ShotgunUpgrade or PlayerSkill.SniperUpgrade =>
-            Mathf.Max(1f, weaponUpgradeOfferWeight),
-        _ => 1f
-    };
-
-    private static void Shuffle(List<PlayerSkill> values)
-    {
-        for (int i = values.Count - 1; i > 0; i--)
-        {
-            int other = Random.Range(0, i + 1);
-            (values[i], values[other]) = (values[other], values[i]);
-        }
+        if (stage != offerStage || stageOffers == null || Rerolled) return false;
+        stageOffers = SkillGrowth.RollOffers(CanAcquire, weaponUpgradeOfferWeight, stageOffers);
+        Rerolled = true;
+        return true;
     }
 
     public int ConsumeStageAmmoBonus()
@@ -142,10 +114,24 @@ public class PlayerSkills : MonoBehaviour
 
     public void OnMeleeKill() => GetComponent<ThirdPersonShooter>()?.RecoverAmmo(AmmoPerMeleeKill);
 
+    public void OnKill() => boosts.OnKill(Time.timeAsDouble, Level(PlayerSkill.Toughness) > 0, Level(PlayerSkill.LifeSteal) > 0);
+
+    public void ClearEffects()
+    {
+        shield = default;
+        boosts = default;
+    }
+
     public void OnAttackHit()
     {
-        if (LifeStealHealing > 0f) GetComponent<PlayerHealth>()?.Heal(LifeStealHealing);
+        float amount = LifeStealHealing;
+        if (amount <= 0f || !TryGetComponent<PlayerHealth>(out var health) || health.IsDead) return;
+        if ((Synergies & SkillSynergy.Overheal) != 0)
+            shield.Add(amount - (health.MaxHealth - health.CurrentHealth), Time.timeAsDouble);
+        health.Heal(amount);
     }
+
+    public float AbsorbDamage(float damage) => shield.Absorb(damage, Time.timeAsDouble);
 
     public ScoreSkillRecord[] CreateScoreSnapshot()
     {
@@ -194,21 +180,21 @@ public class PlayerSkills : MonoBehaviour
     public static string Description(PlayerSkill skill) => skill switch
     {
         PlayerSkill.PowerRounds => "+20% rifle damage",
-        PlayerSkill.PiercingRounds => "Hit one extra enemy\nSecond target takes 50% damage",
-        PlayerSkill.HeavyStrike => "+25% melee damage",
+        PlayerSkill.PiercingRounds => "Extra target takes 50% damage\nSlow 15% for 2s (stacks twice)",
+        PlayerSkill.HeavyStrike => "+25% melee damage\nStagger 0.3s (2s cooldown)",
         PlayerSkill.WideSwing => "+20% melee range\n+20% attack angle",
         PlayerSkill.AmmoRecovery => "+3 reserve rounds per melee kill\nLimited by ammo capacity",
-        PlayerSkill.Toughness => "+20 max health\nRestore 20 health",
+        PlayerSkill.Toughness => "+20 max HP and restore 20 HP\nKill grants +10% speed for 4s",
         PlayerSkill.FirstAid => "Restore 40 health",
         PlayerSkill.Vitality => "+5 max health\nRestore 5 health",
         PlayerSkill.Supply => "+15 ammo for the next stage only",
         PlayerSkill.RifleUnlock => "12 damage / 6 shots per second\n15-round magazine / 90 rounds",
         PlayerSkill.ShotgunUnlock => "4 x 15 damage / close range\nWide spread / 3.6s reload / 32 shells",
         PlayerSkill.SniperUnlock => "Slot 4 / 6x scope / 10 rounds\n50 damage / 1-shot magazine / 4s reload",
-        PlayerSkill.LifeSteal => "On hit: heal 1 / 1.5 / 2 HP\nOnce per attack (all weapons)",
-        PlayerSkill.RifleUpgrade => "Damage, fire rate, magazine up\nMax: 20 dmg / 10 rps / 30 rounds",
-        PlayerSkill.ShotgunUpgrade => "+1 pellet / spread & reload improved\nMax: 7 pellets / 2.4s reload",
-        PlayerSkill.SniperUpgrade => "More damage / faster reload\nMax: 100 damage / 2.5s reload",
+        PlayerSkill.LifeSteal => "Heal 1 / 1.5 / 2 HP per attack hit\nKill boosts healing 25% for 4s",
+        PlayerSkill.RifleUpgrade => "Damage, fire rate, magazine up\nLV 2 burn   /   LV 3 stagger",
+        PlayerSkill.ShotgunUpgrade => "+1 pellet, tighter, faster reload\nLV 2 burn   /   LV 3 stagger",
+        PlayerSkill.SniperUpgrade => "More damage / faster reload\nLV 2 burn   /   LV 3 stagger",
         _ => ""
     };
 

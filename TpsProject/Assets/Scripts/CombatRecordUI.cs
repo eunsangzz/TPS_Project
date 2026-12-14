@@ -16,6 +16,10 @@ public class CombatRecordUI : MonoBehaviour
     private Canvas canvas;
     private GameObject surface;
     private TextMeshProUGUI[] rows;
+    private TextMeshProUGUI header;
+    private TextMeshProUGUI skillsTitle;
+    private const string SoloHeader = "<pos=3%>PLAYER<pos=49%>KILLS<pos=67%>DEATHS<pos=87%>ASSISTS";
+    private const string CoopHeader = "<pos=3%>PLAYER<pos=28%>KILLS<pos=38%>DEATHS<pos=50%>ASSISTS<pos=62%>DOWNS<pos=74%>REVIVES<pos=86%>BOSS DMG";
     private TextMeshProUGUI empty;
     private readonly GameObject[] cards = new GameObject[16];
     private readonly SkillIcon[] icons = new SkillIcon[16];
@@ -38,7 +42,7 @@ public class CombatRecordUI : MonoBehaviour
         panel.raycastTarget = true;
         surface = panel.gameObject;
         Label(panel.transform, "MATCH RECORD", new Vector2(0, 390), new Vector2(1300, 65), 40);
-        var header = Label(panel.transform, "<pos=3%>PLAYER<pos=49%>KILLS<pos=67%>DEATHS<pos=87%>ASSISTS", new Vector2(0, 315), new Vector2(1400, 50), 26);
+        header = Label(panel.transform, SoloHeader, new Vector2(0, 315), new Vector2(1400, 50), 26);
         header.color = CombatHUDStyle.Muted;
         header.alignment = TextAlignmentOptions.MidlineLeft;
         rows = new TextMeshProUGUI[2];
@@ -47,7 +51,8 @@ public class CombatRecordUI : MonoBehaviour
             rows[i] = Label(panel.transform, "", new Vector2(0, 250 - i * 60), new Vector2(1400, 55), 29);
             rows[i].alignment = TextAlignmentOptions.MidlineLeft;
         }
-        Label(panel.transform, "MY SKILLS", new Vector2(0, 115), new Vector2(1300, 55), 30).color = CombatHUDStyle.Accent;
+        skillsTitle = Label(panel.transform, "MY SKILLS", new Vector2(0, 115), new Vector2(1300, 55), 30);
+        skillsTitle.color = CombatHUDStyle.Accent;
         empty = Label(panel.transform, "NO SKILLS SELECTED", new Vector2(0, -40), new Vector2(1300, 70), 27);
         for (int i = 0; i < cards.Length; i++)
         {
@@ -81,11 +86,18 @@ public class CombatRecordUI : MonoBehaviour
         {
             var match = CoopMatchController.Instance;
             if (match == null || !coop.IsSpawned) { SetOpen(false); return; }
+            header.text = CoopHeader;
+            string synergy = coop.Skills.SynergySummary;
+            skillsTitle.text = string.IsNullOrEmpty(synergy) ? "MY SKILLS" : $"MY SKILLS     |     {synergy}";
             var players = match.Players.OrderBy(p => p.OwnerClientId).ToArray();
             for (int i = 0; i < rows.Length; i++)
             {
                 rows[i].gameObject.SetActive(i < players.Length);
-                if (i < players.Length) SetRow(i, (i == 0 ? "HOST" : "PLAYER 2") + (players[i].IsOwner ? "  (YOU)" : ""), players[i].CombatStats, players[i].IsOwner);
+                if (i < players.Length)
+                {
+                    string name = players[i].OwnerClientId == Unity.Netcode.NetworkManager.ServerClientId ? "HOST" : $"PLAYER {i + 1}";
+                    SetRow(i, name + (players[i].IsOwner ? "  (YOU)" : ""), players[i].CombatStats, players[i].IsOwner);
+                }
             }
             skills = coop.Skills.State.Value.Snapshot();
         }
@@ -93,9 +105,13 @@ public class CombatRecordUI : MonoBehaviour
         {
             var solo = owner as SoloCombatStats;
             if (solo == null) { SetOpen(false); return; }
+            header.text = SoloHeader;
+            var playerSkills = solo.GetComponent<PlayerSkills>();
+            string synergy = playerSkills?.SynergySummary;
+            skillsTitle.text = string.IsNullOrEmpty(synergy) ? "MY SKILLS" : $"MY SKILLS     |     {synergy}";
             SetRow(0, "YOU", solo.CombatStats, true);
             rows[1].gameObject.SetActive(false);
-            skills = solo.GetComponent<PlayerSkills>()?.CreateScoreSnapshot() ?? Array.Empty<ScoreSkillRecord>();
+            skills = playerSkills?.CreateScoreSnapshot() ?? Array.Empty<ScoreSkillRecord>();
         }
         empty.gameObject.SetActive(skills.Length == 0);
         for (int i = 0; i < cards.Length; i++)
@@ -114,7 +130,9 @@ public class CombatRecordUI : MonoBehaviour
     private void SetRow(int index, string name, CombatStatsSnapshot value, bool local)
     {
         rows[index].gameObject.SetActive(true);
-        rows[index].text = $"<pos=3%>{name}<pos=49%>{value.Kills}<pos=67%>{value.Deaths}<pos=87%>{value.Assists}";
+        rows[index].text = owner is CoopPlayer
+            ? $"<pos=3%>{name}<pos=28%>{value.Kills}<pos=38%>{value.Deaths}<pos=50%>{value.Assists}<pos=62%>{value.Downs}<pos=74%>{value.Revives}<pos=86%>{value.BossDamage:0}"
+            : $"<pos=3%>{name}<pos=49%>{value.Kills}<pos=67%>{value.Deaths}<pos=87%>{value.Assists}";
         rows[index].color = local ? CombatHUDStyle.Accent : Color.white;
     }
     private bool MenuOrInputFocused()

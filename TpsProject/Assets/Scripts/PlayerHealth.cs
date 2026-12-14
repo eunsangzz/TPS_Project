@@ -36,9 +36,11 @@ public class PlayerHealth : MonoBehaviour, IDamageable
     public void TakeDamage(float amount)//, Vector3 hitPoint, Vector3 hitDirection)
     {
         if (IsDead) return;
-        if (amount <= 0f) return;
+        if (!float.IsFinite(amount) || amount <= 0f) return;
         if (dodge == null) dodge = GetComponent<PlayerDodge>();
         if (IsInvulnerable) return;
+        if (TryGetComponent<PlayerSkills>(out var skills)) amount = skills.AbsorbDamage(amount);
+        if (amount <= 0f) return;
 
         CurrentHealth = Mathf.Max(0f, CurrentHealth - amount);
         Damaged?.Invoke(amount);
@@ -58,6 +60,7 @@ public class PlayerHealth : MonoBehaviour, IDamageable
     {
         if (IsDead) return;
         IsDead = true;
+        GetComponent<PlayerSkills>()?.ClearEffects();
         dodge?.Cancel();
         Died?.Invoke();
 
